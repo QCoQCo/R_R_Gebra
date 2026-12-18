@@ -87,6 +87,19 @@ const LATEX_FUNCTIONS = new Map(Object.entries({
   mod: 'mod',
 }));
 
+/**
+ * 역함수 표기 f^{-1} → meval 역함수. \sin^{-1} x 는 1/sin x 가 아니라 arcsin x
+ * (MathLive 가상 키보드의 sin·cos 키를 Shift 로 누르면 \sin^{-1} 이 입력됨)
+ */
+const INVERSE_FUNCTIONS = new Map(Object.entries({
+  sin: 'asin',
+  cos: 'acos',
+  tan: 'atan',
+  sinh: 'asinh',
+  cosh: 'acosh',
+  tanh: 'atanh',
+}));
+
 /** LaTeX 상수 명령 → meval 상수. \exponentialE 는 MathLive 가상 키보드의 e 키 출력 */
 const LATEX_CONSTANTS = new Map(Object.entries({
   pi: 'pi',
@@ -260,7 +273,7 @@ function convertCommand(r: LatexReader, name: string): string {
 }
 
 /**
- * 함수 호출 변환: \sin(x), \sin x, \sin^2 x, \log_2 x, \log_{10}(x) 등.
+ * 함수 호출 변환: \sin(x), \sin x, \sin^2 x, \sin^{-1} x, \log_2 x, \log_{10}(x) 등.
  */
 function convertFunction(r: LatexReader, fn: string): string {
   let base: string | null = null;
@@ -276,6 +289,13 @@ function convertFunction(r: LatexReader, fn: string): string {
     } else {
       break;
     }
+  }
+
+  // \sin^{-1} 은 거듭제곱이 아니라 역함수
+  const inverse = power?.replace(/\s/g, '') === '-1' ? INVERSE_FUNCTIONS.get(fn) : undefined;
+  if (inverse !== undefined) {
+    fn = inverse;
+    power = null;
   }
 
   const arg = readFunctionArgument(r);

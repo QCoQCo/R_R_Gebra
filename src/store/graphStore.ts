@@ -1,7 +1,8 @@
 import { create } from 'zustand';
 import { calculateGraph, calculateImplicit } from '../api';
 import type { Point } from '../api';
-import { DEFAULT_BOUNDS, MAX_CACHE_ENTRIES, computeWindow } from '../constants';
+import { CLIP_MARGIN_RATIO, DEFAULT_BOUNDS, MAX_CACHE_ENTRIES, computeWindow } from '../constants';
+import { clipCurvesY } from '../utils/clipCurves';
 import { friendlyError } from '../utils/friendlyError';
 
 export type { Point };
@@ -179,7 +180,14 @@ export const useGraphStore = create<GraphState>((set, get) => ({
         const result = curves;
         set((st) => ({ curveCache: withCacheEntry(st.curveCache, key, result) }));
       }
-      if (isLatest()) set({ curves, loading: false, error: null });
+      if (isLatest()) {
+        // explicit: 화면에서 아주 먼 y 는 잘라서 그림 (캐시에는 원본 — y 와 무관한 키라 세로 팬에도 적중).
+        // implicit 은 점이 항상 계산 범위 안이라 자를 필요 없음
+        const margin = (yMax - yMin) * CLIP_MARGIN_RATIO;
+        const visible =
+          s.formulaType === 'explicit' ? clipCurvesY(curves, yMin - margin, yMax + margin) : curves;
+        set({ curves: visible, loading: false, error: null });
+      }
     } catch (err) {
       if (isLatest()) {
         const raw = err instanceof Error ? err.message : String(err);

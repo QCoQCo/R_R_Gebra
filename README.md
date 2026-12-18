@@ -86,6 +86,7 @@ R_R_Gebra/
 │   ├── utils/
 │   │   ├── latexToMeval.ts          # LaTeX → meval 식, 수식 타입 판정
 │   │   ├── friendlyError.ts         # 엔진 오류 → 한국어 안내
+│   │   ├── clipCurves.ts            # 아주 큰 y 값 자르기 (SVG float32 한계)
 │   │   └── axisLineInterval.ts      # 눈금 간격·라벨 형식
 │   ├── api.ts                       # Tauri invoke 래퍼
 │   └── constants.ts                 # 계산 범위·해상도 (computeWindow)
@@ -99,7 +100,7 @@ R_R_Gebra/
 ```
 LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
   → compute(): 범위·해상도 결정 → 캐시 확인 → (미스 시) Tauri invoke → math_engine
-  → 곡선 목록 Point[][] → 캐시 저장 → GraphCanvas (Mafs Polyline)
+  → 곡선 목록 Point[][] → 캐시 저장 → (explicit) 화면에서 먼 y 자르기 → GraphCanvas (Mafs Polyline)
 ```
 
 - 모든 계산은 `graphStore.compute()` 하나를 거칩니다. 수식·모드·화면 범위·수동 범위가 바뀌거나 "그래프 그리기"를 누르면 `GraphCanvas`가 호출합니다.
@@ -118,6 +119,7 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 - **auto 모드**: 화면 범위(Mafs pane) + 바깥 25%를 미리 계산 → 팬할 때 가장자리가 비지 않음. 해상도는 화면 기준(화면당 샘플 500개, 격자 320칸).
 - **manual 모드**: 입력한 범위·간격 그대로. 값은 ±1,000,000 이내만 반영 (Mafs 표시 한계).
 - **캐시**: 최근 사용 20건(LRU). 키는 수식·범위·해상도.
+- **큰 y 값 자르기**: explicit 곡선은 계산 범위 위아래로 높이 ×10(`CLIP_MARGIN_RATIO`) 밖을 경계 교점에서 잘라 그림. SVG 좌표는 float32 라 `e^{x²}` 처럼 3.4e38 을 넘는 점이 하나라도 있으면 곡선 전체가 사라지기 때문. 캐시에는 원본을 두므로 세로 팬은 캐시로 처리.
 
 ---
 
@@ -142,6 +144,7 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 | `IMPLICIT_CELLS_PER_VIEW` | 320  | implicit 화면 한 변당 격자 칸 수                     |
 | `PREFETCH_RATIO`          | 0.25 | auto 모드에서 화면 밖으로 미리 계산하는 비율 (각 방향) |
 | `MAX_CACHE_ENTRIES`       | 20   | LRU 캐시 크기                                        |
+| `CLIP_MARGIN_RATIO`       | 10   | explicit 곡선을 자르는 y 여유 (계산 범위 높이의 배수) |
 | `X_RANGE_LIMIT`           | 2e6  | 범위 폭 상한 (`graphStore.ts`, 수동 입력은 ±1e6)     |
 
 ---
@@ -157,7 +160,7 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 | LaTeX                                          | meval                    | 예시                    |
 | ---------------------------------------------- | ------------------------ | ----------------------- |
 | `\sin x`, `\cos x`, `\tan x`, `\sin^2 x`      | sin, cos, tan            | `sin(x)^(2)`            |
-| `\arcsin`, `\arccos`, `\arctan`                | asin, acos, atan         | `atan(x)`               |
+| `\arcsin`, `\arccos`, `\arctan`, `\sin^{-1}` 등 | asin, acos, atan         | `atan(x)`               |
 | `\sinh`, `\cosh`, `\tanh` (`\arsinh` 등)       | sinh … atanh             | `cosh(x)`               |
 | `\ln x`, `\log x`, `\log_{10} x`, `\log_2 x`   | ln, log (상용로그)       | `(ln(x)/ln(2))`         |
 | `\exp`, `e^{x}`                                | exp, e                   | `e^(x)`                 |
@@ -256,6 +259,7 @@ R_R_Gebra/
 │   ├── utils/
 │   │   ├── latexToMeval.ts          # LaTeX → meval 式、式タイプ判定
 │   │   ├── friendlyError.ts         # エンジンのエラー → 韓国語メッセージ
+│   │   ├── clipCurves.ts            # 非常に大きい y 値の切り取り（SVG float32 の限界）
 │   │   └── axisLineInterval.ts      # 目盛り間隔・ラベル形式
 │   ├── api.ts                       # Tauri invoke ラッパー
 │   └── constants.ts                 # 計算範囲・解像度 (computeWindow)
@@ -269,7 +273,7 @@ R_R_Gebra/
 ```
 LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
   → compute(): 範囲・解像度を決定 → キャッシュ確認 → (ミス時) Tauri invoke → math_engine
-  → 曲線リスト Point[][] → キャッシュ保存 → GraphCanvas (Mafs Polyline)
+  → 曲線リスト Point[][] → キャッシュ保存 → (explicit) 画面から遠い y を切り取り → GraphCanvas (Mafs Polyline)
 ```
 
 - 計算はすべて `graphStore.compute()` を通ります。式・モード・表示範囲・手動範囲が変わるか「グラフ描画」を押すと `GraphCanvas` が呼び出します。
@@ -288,6 +292,7 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 - **auto モード**: 表示範囲（Mafs pane）＋外側 25% を先に計算 → パン時に端が空白にならない。解像度は画面基準（画面あたりサンプル 500、格子 320 マス）。
 - **manual モード**: 入力した範囲・刻みのまま。値は ±1,000,000 以内のみ反映（Mafs の表示限界）。
 - **キャッシュ**: 最近使った 20 件（LRU）。キーは式・範囲・解像度。
+- **大きい y 値の切り取り**: explicit 曲線は計算範囲の上下に高さ ×10（`CLIP_MARGIN_RATIO`）より外を境界との交点で切り取って描画。SVG 座標は float32 のため、`e^{x²}` のように 3.4e38 を超える点が 1 つでもあると曲線全体が消える。キャッシュには元データを保存するので縦方向のパンはキャッシュで処理。
 
 ---
 
@@ -306,7 +311,7 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 
 ## 定数
 
-`POINTS_PER_VIEW`=500（explicit 画面あたりサンプル数）、`IMPLICIT_CELLS_PER_VIEW`=320（implicit 画面一辺あたりの格子数）、`PREFETCH_RATIO`=0.25（auto モードで画面外を先に計算する割合）、`MAX_CACHE_ENTRIES`=20（LRU）、`X_RANGE_LIMIT`=2e6（範囲幅の上限、手動入力は ±1e6）。
+`POINTS_PER_VIEW`=500（explicit 画面あたりサンプル数）、`IMPLICIT_CELLS_PER_VIEW`=320（implicit 画面一辺あたりの格子数）、`PREFETCH_RATIO`=0.25（auto モードで画面外を先に計算する割合）、`MAX_CACHE_ENTRIES`=20（LRU）、`CLIP_MARGIN_RATIO`=10（explicit 曲線を切り取る y の余裕、計算範囲の高さの倍数）、`X_RANGE_LIMIT`=2e6（範囲幅の上限、手動入力は ±1e6）。
 
 ---
 
@@ -321,7 +326,7 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 | LaTeX                                          | meval                  | 例                    |
 | ---------------------------------------------- | ---------------------- | --------------------- |
 | `\sin x`, `\cos x`, `\tan x`, `\sin^2 x`      | sin, cos, tan          | `sin(x)^(2)`          |
-| `\arcsin`, `\arccos`, `\arctan`                | asin, acos, atan       | `atan(x)`             |
+| `\arcsin`, `\arccos`, `\arctan`, `\sin^{-1}` など | asin, acos, atan     | `atan(x)`             |
 | `\sinh`, `\cosh`, `\tanh`（`\arsinh` など）    | sinh … atanh           | `cosh(x)`             |
 | `\ln x`, `\log x`, `\log_{10} x`, `\log_2 x`   | ln, log（常用対数）    | `(ln(x)/ln(2))`       |
 | `\exp`, `e^{x}`                                | exp, e                 | `e^(x)`               |

@@ -26,6 +26,13 @@ export const MAX_IMPLICIT_GRID = 1024;
  */
 export const PREFETCH_RATIO = 0.25;
 
+/**
+ * explicit 곡선을 자르는 y 범위: 계산 범위 위아래로 높이의 이 배수만큼 여유.
+ * e^{x²} 처럼 아주 큰 값이 있으면 SVG(float32)가 곡선 전체를 못 그리므로 자른다 (clipCurvesY).
+ * 경계 교점에서 잘라 기울기는 유지되므로, 여유는 재계산 전 축소(줌 아웃)에도 끝이 보이지 않을 만큼이면 된다.
+ */
+export const CLIP_MARGIN_RATIO = 10;
+
 /** 캐시 최대 엔트리 수 (LRU eviction) */
 export const MAX_CACHE_ENTRIES = 20;
 

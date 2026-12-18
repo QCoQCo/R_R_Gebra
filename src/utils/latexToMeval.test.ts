@@ -22,6 +22,17 @@ describe('latexToMeval', () => {
     ['\\sin\\pi x', 'sin(pi*x)'],
     ['\\sin x\\cos x', 'sin(x)*cos(x)'],
     ['\\arcsin(x)', 'asin(x)'],
+    // f^{-1} 은 역함수 (1/f 아님). MathLive 가상 키보드 Shift+sin 출력
+    ['\\sin^{-1}\\left(x\\right)', 'asin(x)'],
+    ['\\cos^{-1}x', 'acos(x)'],
+    ['\\tan^{-1}\\left(x\\right)', 'atan(x)'],
+    ['\\sinh^{-1}x', 'asinh(x)'],
+    ['\\cosh^{ -1 }x', 'acosh(x)'],
+    ['\\sin^{-1}x^{2}', 'asin(x^(2))'],
+    ['2\\sin^{-1}x', '2*asin(x)'],
+    // 다른 지수는 그대로 거듭제곱, 역함수가 없는 함수의 -1 도 거듭제곱
+    ['\\sin^{-2}x', 'sin(x)^(-2)'],
+    ['\\ln^{-1}x', 'ln(x)^(-1)'],
     ['\\exp(x)', 'exp(x)'],
     ['\\ln x', 'ln(x)'],
     // 쌍곡선 함수: \sin 규칙이 \sinh 를 먹으면 안 됨

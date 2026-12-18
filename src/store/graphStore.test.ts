@@ -181,6 +181,56 @@ describe('compute: 캐시', () => {
   });
 });
 
+describe('compute: 아주 큰 y 값 자르기', () => {
+  /** (0, 0) → (1, 1e250): e^{x²} 처럼 SVG(float32) 로 그릴 수 없는 값 */
+  const huge: Point[][] = [
+    [
+      { x: 0, y: 0 },
+      { x: 1, y: 1e250 },
+    ],
+  ];
+  const ys = () => store().curves.flat().map((p) => p.y);
+
+  it('explicit 곡선은 계산 범위 위아래 높이 ×10 밖을 잘라서 그린다', async () => {
+    graphMock.mockResolvedValue(huge);
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10 });
+    store().setExpression('e^(x^(2))', 'explicit');
+
+    await store().compute();
+
+    // 계산 범위 y [-15, 15] (여유 25%), 높이 30 → [-315, 315]
+    expect(store().curves).toEqual([
+      [
+        { x: 0, y: 0 },
+        { x: 315 / 1e250, y: 315 },
+      ],
+    ]);
+  });
+
+  it('세로로만 팬하면 캐시를 쓰고 새 y 범위로 다시 자른다', async () => {
+    graphMock.mockResolvedValue(huge);
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10 });
+    store().setExpression('e^(x^(2))', 'explicit');
+    await store().compute();
+
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: 990, yMax: 1010 });
+    await store().compute();
+
+    expect(graphMock).toHaveBeenCalledTimes(1);
+    // 계산 범위 y [985, 1015], 높이 30 → [685, 1315]
+    expect(ys()).toEqual([685, 1315]);
+  });
+
+  it('implicit 곡선은 자르지 않는다 (점이 항상 계산 범위 안)', async () => {
+    implicitMock.mockResolvedValue(huge);
+    store().setExpression('(y)-(e^(x^(2)))', 'implicit');
+
+    await store().compute();
+
+    expect(store().curves).toBe(huge);
+  });
+});
+
 describe('submitExpression', () => {
   it('수식이 같아도 재계산 토큰을 올린다', () => {
     store().setExpression('x', 'explicit');
