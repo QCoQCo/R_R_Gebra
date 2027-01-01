@@ -17,11 +17,33 @@ fn mod_fn(a: f64, b: f64) -> f64 {
     }
 }
 
+/// nroot(x, n): n 제곱근. n 이 홀수면 음수에서도 실수 근을 돌려준다 (nroot(-8, 3) = -2).
+/// x^(1/n) 은 x < 0 에서 NaN 이라 \sqrt[3]{x} 의 왼쪽 절반이 사라짐
+fn nroot_fn(x: f64, n: f64) -> f64 {
+    if x < 0.0 && n.rem_euclid(2.0) == 1.0 {
+        -(-x).powf(1.0 / n)
+    } else {
+        x.powf(1.0 / n)
+    }
+}
+
 fn math_context() -> meval::Context<'static> {
     let mut ctx = meval::Context::new();
     ctx.func("log", log10_fn)
         .func("log10", log10_fn)
-        .func2("mod", mod_fn);
+        .func2("mod", mod_fn)
+        .func2("nroot", nroot_fn)
+        .func("cbrt", f64::cbrt)
+        .func("sec", |x| 1.0 / x.cos())
+        .func("csc", |x| 1.0 / x.sin())
+        .func("cot", |x| x.cos() / x.sin())
+        .func("sech", |x| 1.0 / x.cosh())
+        .func("csch", |x| 1.0 / x.sinh())
+        .func("coth", |x| 1.0 / x.tanh())
+        .func("asec", |x| (1.0 / x).acos())
+        .func("acsc", |x| (1.0 / x).asin())
+        // 치역 (0, π) 로 x = 0 에서 끊기지 않는 정의
+        .func("acot", |x| std::f64::consts::FRAC_PI_2 - x.atan());
     ctx
 }
 
@@ -633,6 +655,36 @@ mod tests {
         assert_eq!(piece_ranges("mod(x, 2)", -3.9, 3.9, 0.01).len(), 4);
         // 인자 개수가 틀리면 오류
         assert!(calculate_graph(req("mod(x)", 0.0, 1.0, 0.1)).is_err());
+    }
+
+    #[test]
+    fn test_nroot() {
+        assert!((nroot_fn(-8.0, 3.0) + 2.0).abs() < 1e-12);
+        assert!((nroot_fn(8.0, 3.0) - 2.0).abs() < 1e-12);
+        assert_eq!(nroot_fn(0.0, 3.0), 0.0);
+        assert!((nroot_fn(-8.0, -3.0) + 0.5).abs() < 1e-12);
+        // 짝수·정수가 아닌 근은 음수에서 정의되지 않음
+        assert!(nroot_fn(-16.0, 4.0).is_nan());
+        assert!(nroot_fn(-8.0, 2.5).is_nan());
+        // x < 0 도 그려지고 원점에서 끊기지 않음
+        assert_eq!(piece_ranges("nroot(x,3)", -5.0, 5.0, 0.02), vec![(-5.0, 5.0)]);
+        assert_eq!(piece_ranges("cbrt(x)", -5.0, 5.0, 0.02), vec![(-5.0, 5.0)]);
+    }
+
+    #[test]
+    fn test_reciprocal_trig_functions() {
+        let at = |formula: &str, x: f64| points(req(formula, x, x + 0.01, 0.01))[0].y;
+        assert!((at("sec(x)", 1.0) - 1.0 / 1f64.cos()).abs() < 1e-12);
+        assert!((at("csc(x)", 1.0) - 1.0 / 1f64.sin()).abs() < 1e-12);
+        assert!((at("cot(x)", 1.0) - 1.0 / 1f64.tan()).abs() < 1e-12);
+        // 역함수: f(f⁻¹(2)) = 2
+        for (inverse, f) in [("asec", "sec"), ("acsc", "csc"), ("acot", "cot")] {
+            assert!((at(&format!("{}({}(x))", f, inverse), 2.0) - 2.0).abs() < 1e-12, "{}", inverse);
+        }
+        assert!((at("sech(x)*cosh(x)+csch(x)*sinh(x)+coth(x)*tanh(x)", 1.0) - 3.0).abs() < 1e-12);
+        // sec: [-5, 5] 에 ±π/2, ±3π/2 네 점근선 → 5 구간. acot 은 x = 0 에서 이어짐
+        assert_eq!(piece_ranges("sec(x)", -5.0, 5.0, 0.02).len(), 5);
+        assert_eq!(piece_ranges("acot(x)", -5.0, 5.0, 0.02).len(), 1);
     }
 
     #[test]

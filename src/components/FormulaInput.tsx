@@ -117,7 +117,11 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
             debounceTimer = setTimeout(() => {
                 debounceTimer = null;
                 const latex = (el as MathfieldElement).value ?? '';
-                if (checkUnsupportedLatex(latex)) return;
+                const unsupported = checkUnsupportedLatex(latex);
+                if (unsupported) {
+                    setError(unsupported);
+                    return;
+                }
                 const { formula, type } = parseLatex(latex);
                 setExpression(formula, type);
             }, DEBOUNCE_MS);
@@ -149,7 +153,7 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
             el.removeEventListener('focusin', showKb);
             el.removeEventListener('focusout', hideKb);
         };
-    }, [setExpression]);
+    }, [setExpression, setError]);
 
     function handleSubmit(e: React.FormEvent) {
         e.preventDefault();

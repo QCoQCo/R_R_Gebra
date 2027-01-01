@@ -3,6 +3,10 @@ const UNSUPPORTED_PATTERNS = [
   { pattern: /\\(?:int|iint|iiint|oint)(?![a-zA-Z])/, name: '적분(∫)' },
   { pattern: /\\(?:sum|prod)(?![a-zA-Z])/, name: '합/곱(∑∏)' },
   { pattern: /\\lim(?![a-zA-Z])/, name: '극한(lim)' },
+  {
+    pattern: /[<>≤≥≠]|\\(?:lt|gt|leq?|geq?|leqslant|geqslant|neq?|not)(?![a-zA-Z])/,
+    name: '부등식(<, >, ≤, ≥, ≠)',
+  },
 ];
 
 export type FormulaType = 'explicit' | 'implicit';
@@ -15,13 +19,17 @@ const EXPLICIT_PREFIX = /^\s*(?:y|[a-wz]\s*(?:\\m?left)?\(\s*x\s*(?:\\m?right)?\
 
 /**
  * 수식 타입 판정
- * - "y = …", "f(x) = …" → explicit
+ * - "y = …", "f(x) = …" → explicit. 단 "y = x^2 + y" 처럼 우변에도 y 가 있으면 implicit
+ *   (f(x) = … 의 우변 y 는 방정식으로 볼 수 없으므로 explicit 로 두고 엔진이 오류로 안내)
  * - 그 밖에 = 가 있으면 → implicit (좌변 - 우변 = 0)
  * - = 가 없으면 변수 y 를 쓸 때 implicit (식 = 0), 아니면 explicit (y = 식)
  */
 export function detectFormulaType(latex: string): FormulaType {
   const s = stripMathDelimiters(latex);
-  if (EXPLICIT_PREFIX.test(s)) return 'explicit';
+  if (EXPLICIT_PREFIX.test(s)) {
+    const isYEquals = /^y\s*=/.test(s);
+    return isYEquals && usesVariableY(s.replace(EXPLICIT_PREFIX, '')) ? 'implicit' : 'explicit';
+  }
   if (s.includes('=')) return 'implicit';
   return usesVariableY(s) ? 'implicit' : 'explicit';
 }
@@ -33,13 +41,53 @@ function usesVariableY(latex: string): boolean {
   );
 }
 
-export function checkUnsupportedLatex(latex: string, _formulaType?: FormulaType): string | null {
+/** 그래프로 그릴 수 없는 기호가 있으면 안내 문구, 없으면 null */
+export function checkUnsupportedLatex(latex: string): string | null {
   const s = stripMathDelimiters(latex);
   const hint = 'y = f(x) 또는 f(x,y) = 0 형태만 입력해 주세요.';
   for (const { pattern, name } of UNSUPPORTED_PATTERNS) {
     if (pattern.test(s)) return `${name}은(는) 지원하지 않습니다. ${hint}`;
   }
+  if (/\\placeholder(?![a-zA-Z])/.test(s)) return '수식의 빈 칸을 채워 주세요.';
+  const unknown = findUnknownName(normalizeLatex(s));
+  return unknown === null ? null : `'${unknown}'은(는) 지원하지 않는 기호입니다.`;
+}
+
+/**
+ * 변환할 수 없는 명령(\theta)이나 이름(\operatorname{foo})을 찾는다.
+ * 그대로 변환하면 글자 단위 곱(t*h*e*t*a)이 되어 "알 수 없는 변수 't'" 같은 엉뚱한 오류가 나온다.
+ */
+function findUnknownName(s: string): string | null {
+  // {…} 는 미리보기(lookahead)로만 읽어 \frac{\theta}{2} 처럼 그 안에 든 명령도 검사되게 함
+  for (const [, name, inner] of s.matchAll(/\\([a-zA-Z]+)(?=(?:\s*\{([^{}]*)\})?)/g)) {
+    if (LATEX_WRAPPERS.has(name)) {
+      const word = inner?.trim() ?? '';
+      // 한 글자는 일반 변수와 같이 취급 (엔진이 "알 수 없는 변수"로 안내)
+      if (/^[a-zA-Z]{2,}$/.test(word) && !isKnownWord(word)) return word;
+    } else if (!isKnownCommand(name)) {
+      return `\\${name}`;
+    }
+  }
   return null;
+}
+
+function isKnownCommand(name: string): boolean {
+  return (
+    LATEX_FUNCTIONS.has(name) ||
+    LATEX_CONSTANTS.has(name) ||
+    LATEX_SPACES.has(name) ||
+    LATEX_OPERATORS.has(name) ||
+    LATEX_FRACTIONS.has(name) ||
+    MEVAL_FUNCTIONS.has(name)
+  );
+}
+
+/** 함수 이름이거나, 아는 이름과 변수 x, y 만으로 나뉘는 글자열 (\mathrm{xy} 등) */
+function isKnownWord(word: string): boolean {
+  return (
+    isKnownCommand(word) ||
+    splitIdentifier(word).every((t) => t.kind === 'function' || ['x', 'y', 'pi', 'e'].includes(t.text))
+  );
 }
 
 /** $...$ / $$...$$ 래퍼 제거 */
@@ -80,10 +128,26 @@ const LATEX_FUNCTIONS = new Map(Object.entries({
   arsinh: 'asinh',
   arcosh: 'acosh',
   artanh: 'atanh',
+  sec: 'sec',
+  csc: 'csc',
+  cot: 'cot',
+  sech: 'sech',
+  csch: 'csch',
+  coth: 'coth',
+  arcsec: 'asec',
+  arccsc: 'acsc',
+  arccot: 'acot',
   ln: 'ln',
   log: 'log',
+  lg: 'log',
   exp: 'exp',
   abs: 'abs',
+  floor: 'floor',
+  ceil: 'ceil',
+  max: 'max',
+  min: 'min',
+  sign: 'signum',
+  sgn: 'signum',
   mod: 'mod',
 }));
 
@@ -98,6 +162,9 @@ const INVERSE_FUNCTIONS = new Map(Object.entries({
   sinh: 'asinh',
   cosh: 'acosh',
   tanh: 'atanh',
+  sec: 'asec',
+  csc: 'acsc',
+  cot: 'acot',
 }));
 
 /** LaTeX 상수 명령 → meval 상수. \exponentialE 는 MathLive 가상 키보드의 e 키 출력 */
@@ -109,6 +176,11 @@ const LATEX_CONSTANTS = new Map(Object.entries({
 
 /** 공백 명령 (\, \; \quad 등) */
 const LATEX_SPACES = new Set([',', ';', ':', '!', ' ', 'quad', 'qquad']);
+
+/** 연산자 명령 → meval 연산자 */
+const LATEX_OPERATORS = new Map(Object.entries({ cdot: '*', times: '*', div: '/' }));
+
+const LATEX_FRACTIONS = new Set(['frac', 'dfrac', 'tfrac']);
 
 /** 인자 하나를 그대로 감싸는 서식 명령 (\operatorname{abs}, \mathrm{e} 등) */
 const LATEX_WRAPPERS = new Set(['operatorname', 'mathrm', 'mathit', 'text', 'textrm']);
@@ -177,13 +249,18 @@ class LatexReader {
 /**
  * 파싱 전 정규화:
  * - \left( \right) \mleft \mright 제거 (구분자만 남김), \left. \right. 제거
- * - \vert \lvert \rvert \mid → |, \lbrack \rbrack \lparen \rparen → [ ] ( )
- * - |x| → \abs(x)
+ * - \lfloor … \rfloor → \floor( … ), \lceil … \rceil → \ceil( … )
+ * - \lbrack \rbrack \lparen \rparen → [ ] ( )
+ * - |x|, \left|x\right|, \lvert x\rvert → \abs(x)
  */
 function normalizeLatex(s: string): string {
+  s = s.replace(/\\(?:vert|mid)(?![a-zA-Z])/g, '|');
+  s = s.replace(/\\m?left\s*\|/g, '\\lvert ');
+  s = s.replace(/\\m?right\s*\|/g, '\\rvert ');
   s = s.replace(/\\m?(?:left|right)\s*\./g, '');
   s = s.replace(/\\m?(?:left|right)(?![a-zA-Z])/g, '');
-  s = s.replace(/\\(?:vert|lvert|rvert|mid)(?![a-zA-Z])/g, '|');
+  s = s.replace(/\\l(floor|ceil)(?![a-zA-Z])/g, '\\$1(');
+  s = s.replace(/\\r(?:floor|ceil)(?![a-zA-Z])/g, ')');
   s = s.replace(/\\([lr])(brack|paren)(?![a-zA-Z])/g, (_, side, kind) =>
     kind === 'brack' ? (side === 'l' ? '[' : ']') : side === 'l' ? '(' : ')'
   );
@@ -191,16 +268,30 @@ function normalizeLatex(s: string): string {
 }
 
 /**
- * |...| 쌍을 \abs(...) 로 변환. 열린 | 가 없거나 직전 문자가 피연산자 끝이 아니면
- * 여는 막대, 그 외에는 닫는 막대로 본다. (|x|+|y|, ||x|-1| 모두 처리)
+ * 절댓값 막대 쌍을 \abs(...) 로 변환.
+ * \lvert, \rvert (\left|, \right|) 는 여닫이 표시를 따른다. 단 키보드로 |x*|y|| 를 치면 MathLive 가
+ * \left|x\cdot\right|y\left|\right| 로 잘못 짝지으므로, 표시가 말이 안 되면 무시하고 위치로 판정한다.
  */
 function convertAbsBars(s: string): string {
+  return replaceAbsBars(s, true) ?? replaceAbsBars(s, false) ?? s;
+}
+
+/**
+ * 표시가 없는 | 는 열린 막대가 없거나 직전이 피연산자 끝이 아니면 여는 막대, 그 외에는 닫는 막대로 본다.
+ * (|x|+|y|, ||x|-1|, |x\cdot|y|| 모두 처리)
+ * @param trustFences \lvert, \rvert 의 여닫이를 그대로 믿을지. 빈 막대나 연산자 뒤에서 닫히면 null 반환
+ */
+function replaceAbsBars(s: string, trustFences: boolean): string | null {
   let out = '';
   let open = 0;
   let prevIsOperandEnd = false;
-  for (const c of s) {
-    if (c === '|') {
-      if (open > 0 && prevIsOperandEnd) {
+  // 명령은 통째로 본다: \cdot 의 t 를 변수로 착각하면 다음 여는 막대를 닫는 막대로 처리하게 됨
+  for (const [c] of s.matchAll(/\\(?:[a-zA-Z]+|.)|./gs)) {
+    if (c === '|' || c === '\\lvert' || c === '\\rvert') {
+      const canClose = open > 0 && prevIsOperandEnd;
+      const closes = trustFences && c !== '|' ? c === '\\rvert' : canClose;
+      if (closes && !canClose) return null;
+      if (closes) {
         out += ')';
         open--;
         prevIsOperandEnd = true;
@@ -212,7 +303,12 @@ function convertAbsBars(s: string): string {
       continue;
     }
     out += c;
-    if (!/\s/.test(c)) prevIsOperandEnd = /[a-zA-Z0-9.)}\]]/.test(c);
+    if (c[0] === '\\') {
+      const name = c.slice(1);
+      if (!LATEX_SPACES.has(name)) prevIsOperandEnd = LATEX_CONSTANTS.has(name) || name === '%';
+    } else if (!/\s/.test(c)) {
+      prevIsOperandEnd = /[a-zA-Z0-9.)}\]]/.test(c);
+    }
   }
   return out;
 }
@@ -245,7 +341,7 @@ function convertLatex(src: string): string {
 }
 
 function convertCommand(r: LatexReader, name: string): string {
-  if (name === 'frac' || name === 'dfrac' || name === 'tfrac') {
+  if (LATEX_FRACTIONS.has(name)) {
     const num = convertLatex(r.readArg());
     const den = convertLatex(r.readArg());
     return `(${num})/(${den})`;
@@ -254,7 +350,7 @@ function convertCommand(r: LatexReader, name: string): string {
     r.skipSpaces();
     const index = r.peek() === '[' ? convertLatex(r.readBalanced('[', ']')) : null;
     const radicand = convertLatex(r.readArg());
-    return index === null ? `sqrt(${radicand})` : `(${radicand})^(1/(${index}))`;
+    return index === null ? `sqrt(${radicand})` : `nroot(${radicand},${index})`;
   }
   const fn = LATEX_FUNCTIONS.get(name);
   if (fn !== undefined) return convertFunction(r, fn);
@@ -265,10 +361,10 @@ function convertCommand(r: LatexReader, name: string): string {
     const wrappedFn = LATEX_FUNCTIONS.get(inner);
     return wrappedFn !== undefined ? convertFunction(r, wrappedFn) : convertLatex(inner);
   }
-  if (name === 'cdot' || name === 'times') return '*';
-  if (name === 'div') return '/';
+  const operator = LATEX_OPERATORS.get(name);
+  if (operator !== undefined) return operator;
   if (LATEX_SPACES.has(name)) return ' ';
-  // 알 수 없는 명령은 백슬래시만 제거 (meval 에서 오류 메시지로 드러남)
+  // 나머지는 백슬래시만 제거. 알 수 없는 명령은 입력 단계의 checkUnsupportedLatex 에서 이미 걸러짐
   return name;
 }
 
@@ -344,17 +440,25 @@ function readFunctionArgument(r: LatexReader): string {
   return convertLatex(r.src.slice(start, r.pos));
 }
 
-/** meval 내장 함수 (Context::new 기본값 + math_engine.rs 에서 추가한 log) */
+/** meval 에서 쓸 수 있는 함수 (Context::new 기본값 + math_engine.rs 의 math_context 에서 추가) */
 const MEVAL_FUNCTIONS = new Set([
   'sqrt', 'exp', 'ln', 'log', 'abs',
   'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
   'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
   'floor', 'ceil', 'round', 'signum', 'max', 'min',
-  'mod', // math_engine.rs 에서 추가
+  // math_engine.rs 에서 추가 (위의 log 포함)
+  'mod', 'nroot', 'cbrt',
+  'sec', 'csc', 'cot', 'sech', 'csch', 'coth', 'asec', 'acsc', 'acot',
 ]);
 
-/** 문자열 안에서 식별자를 나눌 때 우선 매칭할 이름 (긴 이름 우선) */
-const MEVAL_NAMES = [...MEVAL_FUNCTIONS, 'pi', 'e'].sort((a, b) => b.length - a.length);
+/**
+ * 문자열 안에서 식별자를 나눌 때 우선 매칭할 이름 → meval 이름 (긴 이름 우선).
+ * 키보드로 친 함수 이름은 \arcsin 이 아니라 글자 그대로 오므로 LaTeX 쪽 이름(arcsin, sign …)도 포함
+ */
+const TYPED_NAMES = [
+  ...LATEX_FUNCTIONS,
+  ...[...MEVAL_FUNCTIONS, 'pi', 'e'].map((name): [string, string] => [name, name]),
+].sort(([a], [b]) => b.length - a.length);
 
 type TokenKind = 'number' | 'name' | 'function' | 'symbol';
 
@@ -368,9 +472,9 @@ function splitIdentifier(run: string): Token[] {
   const tokens: Token[] = [];
   let i = 0;
   while (i < run.length) {
-    const text = MEVAL_NAMES.find((name) => run.startsWith(name, i)) ?? run[i];
+    const [typed, text] = TYPED_NAMES.find(([name]) => run.startsWith(name, i)) ?? [run[i], run[i]];
     tokens.push({ kind: MEVAL_FUNCTIONS.has(text) ? 'function' : 'name', text });
-    i += text.length;
+    i += typed.length;
   }
   return tokens;
 }

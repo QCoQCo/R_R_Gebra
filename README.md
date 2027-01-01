@@ -131,7 +131,7 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
   - 격자보다 가는 띠(`|xy| = 0.1` 등)는 해당 셀을 4×4로 다시 나눠 계산 (적응형 세분화)
   - 극(`1/x`, `tan x`)에서 부호가 바뀌는 곳은 곡선으로 그리지 않음
   - 선분 연결은 끝점 해시로 O(n). 격자 최대 1024
-- **추가 함수**: `log`(상용로그), `mod(a, b)`(나머지, 결과 부호는 b를 따름)
+- **추가 함수**: `log`(상용로그), `mod(a, b)`(나머지, 결과 부호는 b를 따름), `nroot(x, n)`·`cbrt`(홀수 근은 음수에서도 실수), `sec`·`csc`·`cot`(쌍곡선 `sech` …, 역함수 `asec` … 포함)
 - 커맨드는 `async` + `spawn_blocking`으로 실행되어 계산 중에도 창이 멈추지 않습니다.
 
 ---
@@ -152,7 +152,7 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 ## 지원 수식
 
 - **y = f(x)**: `y = …`, `f(x) = …`, 또는 y가 없는 식 (`x^2`)
-- **f(x, y) = 0**: `=`가 있는 식 (`x^2+y^2=1` → `(x^2+y^2)-(1)`), 또는 `=` 없이 y가 들어간 식 (`x^2+y^2-1`)
+- **f(x, y) = 0**: `=`가 있는 식 (`x^2+y^2=1` → `(x^2+y^2)-(1)`), 또는 `=` 없이 y가 들어간 식 (`x^2+y^2-1`), 우변에도 y가 있는 `y = …` (`y=x+\sin y`)
 - **암묵적 곱셈**: `2x`, `xy`, `x(x+1)`, `2\pi x`, `x\sin x`
 
 ### 지원 함수·기호
@@ -162,11 +162,14 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 | `\sin x`, `\cos x`, `\tan x`, `\sin^2 x`      | sin, cos, tan            | `sin(x)^(2)`            |
 | `\arcsin`, `\arccos`, `\arctan`, `\sin^{-1}` 등 | asin, acos, atan         | `atan(x)`               |
 | `\sinh`, `\cosh`, `\tanh` (`\arsinh` 등)       | sinh … atanh             | `cosh(x)`               |
+| `\sec`, `\csc`, `\cot` (`\sech`, `\arcsec` 등) | sec, csc, cot …          | `sec(x)`                |
 | `\ln x`, `\log x`, `\log_{10} x`, `\log_2 x`   | ln, log (상용로그)       | `(ln(x)/ln(2))`         |
 | `\exp`, `e^{x}`                                | exp, e                   | `e^(x)`                 |
-| `\sqrt{x}`, `\sqrt[3]{x}`                      | sqrt, 거듭제곱           | `(x)^(1/(3))`           |
+| `\sqrt{x}`, `\sqrt[3]{x}`                      | sqrt, nroot              | `nroot(x,3)`            |
 | `\frac{a}{b}` (중첩 가능)                      | (a)/(b)                  | `(1)/(sqrt(x^(2)+1))`   |
 | `\left\|x\right\|`, `\|x\|`                     | abs                      | `abs(x)`                |
+| `\lfloor x\rfloor`, `\lceil x\rceil`           | floor, ceil              | `floor(x)`              |
+| `\max(a, b)`, `\min(a, b)`, `\operatorname{sign}(x)` | max, min, signum   | `max(x,1)`              |
 | `\pi`, `\cdot`, `\times`                       | pi, \*                   | `2*pi*x`                |
 | `50\%`                                         | ÷100 (퍼센트)            | `(50/100)`              |
 | `mod(x, 3)`                                    | mod (나머지)             | `mod(x,3)`              |
@@ -176,6 +179,8 @@ LaTeX 입력 → latexToMeval() (타입 판정·변환) → graphStore
 - 적분 `\int`, `\iint`, `\oint`
 - 합/곱 `\sum`, `\prod`
 - 극한 `\lim`
+- 부등식 `<`, `>`, `\le`, `\ge`, `\ne`
+- 그 밖의 모르는 명령 (`\theta` 등), 채우지 않은 빈 칸
 
 ### 모드
 
@@ -304,7 +309,7 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
   - 格子より細い帯（`|xy| = 0.1` など）はそのセルを 4×4 に再分割して計算（適応的細分化）
   - 極（`1/x`, `tan x`）で符号が変わる箇所は曲線として描かない
   - 線分の連結は端点ハッシュで O(n)。格子最大 1024
-- **追加関数**: `log`（常用対数）、`mod(a, b)`（剰余、結果の符号は b に従う）
+- **追加関数**: `log`（常用対数）、`mod(a, b)`（剰余、結果の符号は b に従う）、`nroot(x, n)`・`cbrt`（奇数乗根は負の数でも実数）、`sec`・`csc`・`cot`（双曲線 `sech` …、逆関数 `asec` … を含む）
 - コマンドは `async` + `spawn_blocking` で実行され、計算中もウィンドウが固まりません。
 
 ---
@@ -318,7 +323,7 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 ## 対応数式
 
 - **y = f(x)**: `y = …`、`f(x) = …`、または y を含まない式（`x^2`）
-- **f(x, y) = 0**: `=` を含む式（`x^2+y^2=1` → `(x^2+y^2)-(1)`）、または `=` なしで y を含む式（`x^2+y^2-1`）
+- **f(x, y) = 0**: `=` を含む式（`x^2+y^2=1` → `(x^2+y^2)-(1)`）、または `=` なしで y を含む式（`x^2+y^2-1`）、右辺にも y がある `y = …`（`y=x+\sin y`）
 - **暗黙の乗算**: `2x`, `xy`, `x(x+1)`, `2\pi x`, `x\sin x`
 
 ### 対応関数・記号
@@ -328,11 +333,14 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 | `\sin x`, `\cos x`, `\tan x`, `\sin^2 x`      | sin, cos, tan          | `sin(x)^(2)`          |
 | `\arcsin`, `\arccos`, `\arctan`, `\sin^{-1}` など | asin, acos, atan     | `atan(x)`             |
 | `\sinh`, `\cosh`, `\tanh`（`\arsinh` など）    | sinh … atanh           | `cosh(x)`             |
+| `\sec`, `\csc`, `\cot`（`\sech`, `\arcsec` など） | sec, csc, cot …     | `sec(x)`              |
 | `\ln x`, `\log x`, `\log_{10} x`, `\log_2 x`   | ln, log（常用対数）    | `(ln(x)/ln(2))`       |
 | `\exp`, `e^{x}`                                | exp, e                 | `e^(x)`               |
-| `\sqrt{x}`, `\sqrt[3]{x}`                      | sqrt, べき乗           | `(x)^(1/(3))`         |
+| `\sqrt{x}`, `\sqrt[3]{x}`                      | sqrt, nroot            | `nroot(x,3)`          |
 | `\frac{a}{b}`（入れ子可）                      | (a)/(b)                | `(1)/(sqrt(x^(2)+1))` |
 | `\left\|x\right\|`, `\|x\|`                     | abs                    | `abs(x)`              |
+| `\lfloor x\rfloor`, `\lceil x\rceil`           | floor, ceil            | `floor(x)`            |
+| `\max(a, b)`, `\min(a, b)`, `\operatorname{sign}(x)` | max, min, signum | `max(x,1)`            |
 | `\pi`, `\cdot`, `\times`                       | pi, \*                 | `2*pi*x`              |
 | `50\%`                                         | ÷100（パーセント）     | `(50/100)`            |
 | `mod(x, 3)`                                    | mod（剰余）            | `mod(x,3)`            |
@@ -342,6 +350,8 @@ LaTeX 入力 → latexToMeval() (タイプ判定・変換) → graphStore
 - 積分 `\int`, `\iint`, `\oint`
 - 和・積 `\sum`, `\prod`
 - 極限 `\lim`
+- 不等式 `<`, `>`, `\le`, `\ge`, `\ne`
+- その他の未知のコマンド（`\theta` など）、未入力の空欄
 
 ### モード
 

@@ -39,7 +39,22 @@ describe('latexToMeval', () => {
     ['\\sinh\\left(x\\right)', 'sinh(x)'],
     ['\\cosh(x)', 'cosh(x)'],
     ['\\tanh x', 'tanh(x)'],
+    // 역수 삼각함수
+    ['\\sec x', 'sec(x)'],
+    ['\\csc^2\\left(x\\right)', 'csc(x)^(2)'],
+    ['x\\cot x', 'x*cot(x)'],
+    ['\\sec^{-1}x', 'asec(x)'],
+    ['\\operatorname{sech}(x)', 'sech(x)'],
+    ['xsecx', 'x*sec(x)'],
+    // 바닥·천장·최대·부호
+    ['\\left\\lfloor x\\right\\rfloor', 'floor(x)'],
+    ['\\lceil 2x\\rceil+1', 'ceil(2*x)+1'],
+    ['x\\lfloor(x+1)/2\\rfloor^2', 'x*floor((x+1)/2)^(2)'],
+    ['\\operatorname{floor}\\left(x\\right)', 'floor(x)'],
+    ['\\max\\left(x,1\\right)', 'max(x,1)'],
+    ['\\operatorname{sgn}(x)', 'signum(x)'],
     // 로그 밑
+    ['\\lg x', 'log(x)'],
     ['\\log(x)', 'log(x)'],
     ['\\log_{10}(x)', 'log(x)'],
     ['\\log_2 x', '(ln(x)/ln(2))'],
@@ -58,6 +73,19 @@ describe('latexToMeval', () => {
     ['|x|+|y|', 'abs(x)+abs(y)'],
     ['||x|-1|', 'abs(abs(x)-1)'],
     ['\\sin|x|', 'sin(abs(x))'],
+    // 막대 앞에 명령(\cdot, \sin …)이 있는 중첩 절댓값
+    ['\\left|x\\cdot\\left|y\\right|\\right|', 'abs(x*abs(y))'],
+    ['|x\\cdot|y||', 'abs(x*abs(y))'],
+    ['|\\sin|x||', 'abs(sin(abs(x)))'],
+    // 키보드로 |x*|y||, ||x|-1| 을 칠 때 MathLive 가 여닫이를 잘못 붙인 출력
+    ['\\left|x\\cdot\\right|y\\left|\\right|', 'abs(x*abs(y))'],
+    ['\\left|\\right|x\\left|-1\\right|', 'abs(abs(x)-1)'],
+    ['\\left|\\left|x\\right|-1\\right|', 'abs(abs(x)-1)'],
+    ['\\left|x\\left|y\\right|\\right|', 'abs(x*abs(y))'],
+    ['|2\\pi|x', 'abs(2*pi)*x'],
+    ['|x\\,|\\,|y|', 'abs(x)*abs(y)'],
+    ['\\lvert x\\rvert+\\left\\lvert y\\right\\rvert', 'abs(x)+abs(y)'],
+    ['\\left|\\lfloor x\\rfloor\\right|', 'abs(floor(x))'],
     ['\\operatorname{abs}(x)', 'abs(x)'],
     // 분수/근호: 중첩 중괄호
     ['\\frac{1}{x}', '(1)/(x)'],
@@ -65,7 +93,9 @@ describe('latexToMeval', () => {
     ['\\frac{\\frac{1}{x}}{2}', '((1)/(x))/(2)'],
     ['\\frac12', '(1)/(2)'],
     ['\\sqrt{x}', 'sqrt(x)'],
-    ['\\sqrt[3]{x}', '(x)^(1/(3))'],
+    // n 제곱근은 엔진의 nroot (홀수 근은 x < 0 도 그려짐)
+    ['\\sqrt[3]{x}', 'nroot(x,3)'],
+    ['2\\sqrt[3]{x+1}^2', '2*nroot(x+1,3)^(2)'],
     // 상수
     ['\\exponentialE^{x}', 'e^(x)'],
     ['e^x', 'e^(x)'],
@@ -79,6 +109,11 @@ describe('latexToMeval', () => {
     ['sinx^2', 'sin(x^(2))'],
     ['sinxcosx', 'sin(x)*cos(x)'],
     ['sinh(x)', 'sinh(x)'],
+    ['arcsin\\left(x\\right)', 'asin(x)'],
+    ['2arccot(x)', '2*acot(x)'],
+    ['sign(x)', 'signum(x)'],
+    ['signum(x)', 'signum(x)'],
+    ['cbrt(x)', 'cbrt(x)'],
     ['sqrt(x)+e^{x}', 'sqrt(x)+e^(x)'],
     ['2pix', '2*pi*x'],
     // % 는 퍼센트(÷100), 바로 앞 피연산자에만 붙음 (GeoGebra 와 같음)
@@ -113,6 +148,7 @@ describe('latexToMevalImplicit', () => {
     ['\\left(x^2+y^2-1\\right)^3-x^2y^3=0', '((x^(2)+y^(2)-1)^(3)-x^(2)*y^(3))-(0)'],
     ['\\sin x=\\cos y', '(sin(x))-(cos(y))'],
     ['|x|+|y|=1', '(abs(x)+abs(y))-(1)'],
+    ['y=x^2+y', '(y)-(x^(2)+y)'],
   ])('%s → %s', (latex, expected) => {
     expect(latexToMevalImplicit(latex)).toBe(expected);
   });
@@ -140,6 +176,11 @@ describe('detectFormulaType', () => {
     ['xy-1', 'implicit'],
     ['\\sin x', 'explicit'],
     ['\\left|y\\right|', 'implicit'],
+    // y = … 의 우변에도 y 가 있으면 방정식
+    ['y=x^2+y', 'implicit'],
+    ['y = \\sin\\left(xy\\right)', 'implicit'],
+    // f(x) = … 의 우변 y 는 오류로 안내 (방정식으로 바꾸지 않음)
+    ['f(x)=x+y', 'explicit'],
   ])('%s → %s', (latex, expected) => {
     expect(detectFormulaType(latex)).toBe(expected);
   });
@@ -154,5 +195,32 @@ describe('checkUnsupportedLatex', () => {
     expect(checkUnsupportedLatex('\\sum_{n=1}^{10} x')).not.toBeNull();
     expect(checkUnsupportedLatex('\\int_{0}^{1} x')).not.toBeNull();
     expect(checkUnsupportedLatex('x^2')).toBeNull();
+  });
+
+  it.each([
+    ['\\theta', "'\\theta'"],
+    ['\\frac{\\theta}{2}', "'\\theta'"],
+    ['\\sqrt{x+\\alpha}', "'\\alpha'"],
+    ['x^{\\prime}', "'\\prime'"],
+    ['\\infty', "'\\infty'"],
+    ['\\operatorname{foo}(x)', "'foo'"],
+    ['y\\le x', '부등식'],
+    ['y<x^2', '부등식'],
+    ['x\\ne y', '부등식'],
+    ['\\frac{1}{\\placeholder{}}', '빈 칸'],
+  ])('%s 는 글자로 쪼개지 않고 안내한다', (latex, expected) => {
+    expect(checkUnsupportedLatex(latex)).toContain(expected);
+  });
+
+  it.each([
+    '\\left(x^2+y^2-1\\right)^3-x^2y^3=0',
+    '\\left\\lfloor x\\right\\rfloor+\\left|x\\right|',
+    '2\\,\\pi x\\cdot\\exponentialE^{x}\\quad\\div3',
+    '\\operatorname{arsinh}(x)+\\mathrm{abs}\\left(x\\right)+\\mathrm{xy}',
+    '\\dfrac{\\sec x}{\\sqrt[3]{x}}+\\max(x,1)+50\\%',
+    '\\left\\lbrack x\\right\\rbrack',
+    '',
+  ])('지원하는 수식은 통과한다: %s', (latex) => {
+    expect(checkUnsupportedLatex(latex)).toBeNull();
   });
 });
