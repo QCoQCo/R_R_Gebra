@@ -35,6 +35,12 @@ export function axisLineInterval(pxPerUnit: number, maxAbsValue: number): number
   return interval;
 }
 
+/** 눈금 사이 보조선 칸 수. 간격이 5×10ⁿ 이면 5칸(1×10ⁿ), 1·2×10ⁿ 이면 4칸 (5를 4칸으로 나누면 1.25) */
+export function axisSubdivisions(interval: number): number {
+  const leading = Math.round(interval / 10 ** Math.floor(Math.log10(interval)));
+  return leading === 5 ? 5 : 4;
+}
+
 /**
  * 축 라벨 문자열. Mafs 는 눈금 값을 간격을 계속 더해 만들기 때문에(0.2 + 0.2 + … )
  * 0.6000000000000001 같은 부동소수점 오차가 그대로 찍힌다. 간격의 소수 자릿수로 반올림해 표시.

@@ -142,6 +142,8 @@ describe('latexToMeval', () => {
     ['mod(x,3)', 'mod(x,3)'],
     ['\\operatorname{mod}\\left(x,2\\right)', 'mod(x,2)'],
     ['2mod(x,3)', '2*mod(x,3)'],
+    ['\\operatorname{atan2}\\left(y,x\\right)', 'atan2(y,x)'],
+    ['atan2(y,x)', 'atan2(y,x)'],
     // GeoGebra 식 함수 표기
     ['f(x)=x^2', 'x^(2)'],
     ['f\\left(x\\right)=\\sin x', 'sin(x)'],

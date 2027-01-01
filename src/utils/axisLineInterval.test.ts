@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { axisLineInterval, formatAxisLabel } from './axisLineInterval';
+import { axisLineInterval, axisSubdivisions, formatAxisLabel } from './axisLineInterval';
 
 describe('axisLineInterval', () => {
   it.each([
@@ -32,6 +32,19 @@ describe('axisLineInterval', () => {
     expect(axisLineInterval(-5, 10)).toBe(1);
     expect(axisLineInterval(NaN, 10)).toBe(1);
     expect(axisLineInterval(Infinity, 10)).toBe(1);
+  });
+});
+
+describe('axisSubdivisions', () => {
+  it.each([
+    [1, 4],
+    [0.2, 4],
+    [5, 5],
+    [0.05, 5],
+    [5e5, 5],
+    [0.001, 4],
+  ])('interval %d → %d', (interval, expected) => {
+    expect(axisSubdivisions(interval)).toBe(expected);
   });
 });
 

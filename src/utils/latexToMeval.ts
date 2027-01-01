@@ -210,9 +210,9 @@ class LatexReader {
     return m ? m[0] : (this.src[this.pos + 1] ?? '');
   }
 
-  /** 현재 위치부터 이어지는 글자열 (소비하지 않음) */
+  /** 현재 위치부터 이어지는 글자열 (소비하지 않음). 숫자가 든 함수 이름은 atan2 뿐 */
   peekLetters(): string {
-    return /^[a-zA-Z]*/.exec(this.src.slice(this.pos))![0];
+    return /^(?:atan2|[a-zA-Z])*/.exec(this.src.slice(this.pos))![0];
   }
 
   /** `\name` 또는 `\,` 같은 한 글자 명령을 읽고 이름 반환. pos는 `\` 위치여야 함 */
@@ -477,7 +477,7 @@ function readFunctionArgument(r: LatexReader): string {
 /** meval 에서 쓸 수 있는 함수 (Context::new 기본값 + math_engine.rs 의 math_context 에서 추가) */
 const MEVAL_FUNCTIONS = new Set([
   'sqrt', 'exp', 'ln', 'log', 'abs',
-  'sin', 'cos', 'tan', 'asin', 'acos', 'atan',
+  'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2',
   'sinh', 'cosh', 'tanh', 'asinh', 'acosh', 'atanh',
   'floor', 'ceil', 'round', 'signum', 'max', 'min',
   // math_engine.rs 에서 추가 (위의 log 포함)
@@ -522,7 +522,7 @@ function splitIdentifier(run: string): Token[] {
 
 function tokenizeMeval(expr: string): Token[] {
   const tokens: Token[] = [];
-  for (const [text] of expr.matchAll(/\s+|\d+\.?\d*|\.\d+|[a-zA-Z]+|./g)) {
+  for (const [text] of expr.matchAll(/\s+|\d+\.?\d*|\.\d+|(?:atan2|[a-zA-Z])+|./g)) {
     if (/^\s/.test(text)) continue;
     if (/^[\d.]/.test(text)) tokens.push({ kind: 'number', text });
     else if (/^[a-zA-Z]/.test(text)) tokens.push(...splitIdentifier(text));

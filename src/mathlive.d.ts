@@ -1,11 +1,11 @@
-import type { HTMLAttributes } from 'react';
+import type { HTMLAttributes, Ref } from 'react';
 
-declare global {
+declare module 'react' {
   namespace JSX {
     interface IntrinsicElements {
       'math-field': HTMLAttributes<HTMLElement> & {
         'math-virtual-keyboard-policy'?: string;
-        ref?: React.Ref<HTMLElement>;
+        ref?: Ref<HTMLElement>;
       };
     }
   }

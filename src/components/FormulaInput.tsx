@@ -1,4 +1,5 @@
-import React, { useRef, useEffect, useState } from 'react';
+import { useRef, useEffect, useState } from 'react';
+import type { FormEvent } from 'react';
 import 'mathlive';
 import { isWithinRangeLimit, useGraphStore } from '../store/graphStore';
 import type { FormulaType } from '../store/graphStore';
@@ -36,7 +37,8 @@ interface NumberInputProps {
     /** 입력값이 유효하지 않을 때 툴팁으로 보여 줄 안내 */
     invalidMessage?: string;
     step: string;
-    min?: string;
+    disabled?: boolean;
+    title?: string;
 }
 
 const RANGE_LIMIT_MESSAGE = '범위는 -1,000,000 ~ 1,000,000 사이로 입력해 주세요 (그래프 표시 한계)';
@@ -53,7 +55,8 @@ function NumberInput({
     isValid = Number.isFinite,
     invalidMessage,
     step,
-    min,
+    disabled,
+    title,
 }: NumberInputProps) {
     const [draft, setDraft] = useState(String(value));
     const invalid = draft.trim() !== '' && !isValid(Number(draft));
@@ -76,9 +79,9 @@ function NumberInput({
             }}
             onBlur={() => setDraft(String(value))}
             aria-invalid={invalid}
-            title={invalid ? invalidMessage : undefined}
+            title={invalid ? invalidMessage : title}
             step={step}
-            min={min}
+            disabled={disabled}
         />
     );
 }
@@ -95,6 +98,7 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
         step,
         loading,
         error,
+        formulaType,
         viewportMode,
         setRange2D,
         setError,
@@ -129,33 +133,25 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
 
         el.addEventListener('input', handleInput);
 
-        const showKb = () => {
-            const kb = window.mathVirtualKeyboard;
-            if (kb) {
-                (kb as unknown as { layouts: string[] }).layouts = [
-                    'numeric',
-                    'symbols',
-                    'alphabetic',
-                ];
-                kb.show();
-            }
-        };
+        // 가상 키보드는 수식 칸의 키보드 버튼으로만 연다 (포커스마다 띄우면 그래프를 가림)
+        const kb = window.mathVirtualKeyboard;
+        if (kb) {
+            (kb as unknown as { layouts: string[] }).layouts = ['numeric', 'symbols', 'alphabetic'];
+        }
         const hideKb = () => {
             window.mathVirtualKeyboard?.hide();
         };
 
-        el.addEventListener('focusin', showKb);
         el.addEventListener('focusout', hideKb);
 
         return () => {
             if (debounceTimer) clearTimeout(debounceTimer);
             el.removeEventListener('input', handleInput);
-            el.removeEventListener('focusin', showKb);
             el.removeEventListener('focusout', hideKb);
         };
     }, [setExpression, setError]);
 
-    function handleSubmit(e: React.FormEvent) {
+    function handleSubmit(e: FormEvent) {
         e.preventDefault();
         const latex = mfRef.current?.value ?? '';
         const unsupported = checkUnsupportedLatex(latex);
@@ -173,14 +169,14 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
         <form className={styles.form} onSubmit={handleSubmit} noValidate>
             <div className={styles.row}>
                 <label htmlFor='formula'>수식 f:</label>
-                {React.createElement('math-field', {
-                    ref: (el: HTMLElement | null) => {
+                <math-field
+                    ref={(el) => {
                         mfRef.current = el as MathfieldElement | null;
-                    },
-                    id: 'formula',
-                    className: styles.mathField,
-                    'math-virtual-keyboard-policy': 'manual',
-                })}
+                    }}
+                    id='formula'
+                    className={styles.mathField}
+                    math-virtual-keyboard-policy='manual'
+                />
             </div>
             <div className={styles.controlPanel}>
                 <button
@@ -288,7 +284,12 @@ export function FormulaInput({ theme, setTheme }: FormulaInputProps) {
                                 onCommit={(v) => setRange2D(xMin, xMax, yMin, yMax, v)}
                                 isValid={(v) => Number.isFinite(v) && v > 0}
                                 step='0.01'
-                                min='0.01'
+                                disabled={formulaType === 'implicit'}
+                                title={
+                                    formulaType === 'implicit'
+                                        ? '간격은 y = f(x) 그래프에만 쓰입니다'
+                                        : undefined
+                                }
                             />
                         </div>
                     )}

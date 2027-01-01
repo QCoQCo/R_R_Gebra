@@ -1,5 +1,5 @@
 import { Coordinates, usePaneContext, useTransformContext } from 'mafs';
-import { axisLineInterval, formatAxisLabel } from '../utils/axisLineInterval';
+import { axisLineInterval, axisSubdivisions, formatAxisLabel } from '../utils/axisLineInterval';
 
 /**
  * 현재 확대·이동 상태에 맞춰 눈금 간격을 고르는 좌표축. Mafs 안에서 렌더링해야 함.
@@ -25,7 +25,7 @@ export function AdaptiveCoordinates() {
 
     return (
         <Coordinates.Cartesian
-            subdivisions={4}
+            subdivisions={axisSubdivisions(lines)}
             xAxis={{ lines, labels: label }}
             yAxis={{ lines, labels: label }}
         />
