@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Point } from '../api';
+import type { Curve } from '../api';
 
 vi.mock('../api', () => ({
   calculateGraph: vi.fn(),
@@ -8,7 +8,7 @@ vi.mock('../api', () => ({
 
 import { calculateGraph, calculateImplicit } from '../api';
 import { isWithinRangeLimit, useGraphStore } from './graphStore';
-import { DEFAULT_BOUNDS, IMPLICIT_CELLS_PER_VIEW, MAX_CACHE_ENTRIES, POINTS_PER_VIEW } from '../constants';
+import { DEFAULT_BOUNDS, MAX_CACHE_ENTRIES } from '../constants';
 
 const graphMock = vi.mocked(calculateGraph);
 const implicitMock = vi.mocked(calculateImplicit);
@@ -26,12 +26,7 @@ function deferred<T>() {
 
 const store = () => useGraphStore.getState();
 /** 구간 하나짜리 곡선 목록 */
-const pts = (y: number): Point[][] => [
-  [
-    { x: 0, y },
-    { x: 1, y },
-  ],
-];
+const pts = (y: number): Curve[] => [[0, y, 1, y]];
 
 beforeEach(() => {
   graphMock.mockReset();
@@ -43,18 +38,16 @@ describe('compute: 계산 범위', () => {
   it('auto 모드는 수동 범위가 아니라 현재 뷰포트(+ 양옆 25% 여유)를 계산한다', async () => {
     graphMock.mockResolvedValue(pts(1));
     store().setRange2D(-10, 10, -10, 10, 0.1);
-    store().setViewportBounds({ xMin: 90, xMax: 110, yMin: -5, yMax: 5 });
+    store().setViewportBounds({ xMin: 90, xMax: 110, yMin: -5, yMax: 5, pxPerUnit: 40 });
     store().setExpression('x', 'explicit');
 
     await store().compute();
 
-    expect(graphMock).toHaveBeenCalledWith({
-      formula: 'x',
-      x_min: 85,
-      x_max: 115,
-      // 샘플 간격은 여유를 뺀 화면 폭 기준
-      step: 20 / POINTS_PER_VIEW,
-    });
+    expect(graphMock).toHaveBeenCalledWith(
+      // 샘플 간격은 화면 배율 기준: 40px/단위 → 64 로 올려 2px 마다
+      { formula: 'x', x_min: 85, x_max: 115, step: 2 / 64 },
+      expect.any(Number)
+    );
   });
 
   it('auto 모드에서 뷰포트를 아직 모르면 기본 범위를 쓴다', async () => {
@@ -71,29 +64,92 @@ describe('compute: 계산 범위', () => {
         x_max: DEFAULT_BOUNDS.xMax + xPad,
         y_min: DEFAULT_BOUNDS.yMin - yPad,
         y_max: DEFAULT_BOUNDS.yMax + yPad,
-        // 화면 한 변 320칸 × (1 + 여유 0.25×2)
-        grid_size: IMPLICIT_CELLS_PER_VIEW * 1.5,
-      })
+        // 30 단위 × 64px / 3px = 640칸
+        grid_size: 641,
+      }),
+      expect.any(Number)
     );
   });
 
-  it('manual 모드는 입력한 범위와 간격을 쓴다', async () => {
+  it('manual 모드는 화면 범위를 모르면 입력한 범위와 간격을 쓴다', async () => {
     graphMock.mockResolvedValue(pts(1));
-    store().setViewportBounds({ xMin: 90, xMax: 110, yMin: -5, yMax: 5 });
+    store().setViewportBounds({ xMin: 90, xMax: 110, yMin: -5, yMax: 5, pxPerUnit: 40 });
     store().setViewportMode('manual');
     store().setRange2D(-3, 3, -2, 2, 0.5);
     store().setExpression('x', 'explicit');
 
     await store().compute();
 
-    expect(graphMock).toHaveBeenCalledWith({ formula: 'x', x_min: -3, x_max: 3, step: 0.5 });
+    expect(graphMock).toHaveBeenCalledWith({ formula: 'x', x_min: -3, x_max: 3, step: 0.5 }, expect.any(Number));
+  });
+
+  it('manual 모드는 입력한 범위 밖이라도 화면에 보이는 곳까지 계산한다', async () => {
+    graphMock.mockResolvedValue(pts(1));
+    store().setViewportMode('manual');
+    store().setRange2D(-3, 3, -2, 2, 0.5);
+    store().setViewportBounds({ xMin: -8, xMax: 8, yMin: -4, yMax: 4, pxPerUnit: 100 });
+    store().setExpression('x', 'explicit');
+
+    await store().compute();
+
+    expect(graphMock).toHaveBeenCalledWith({ formula: 'x', x_min: -8, x_max: 8, step: 0.5 }, expect.any(Number));
+  });
+
+  it('manual 모드에서 최소 ≥ 최대면 계산하지 않고 안내한다', async () => {
+    store().setViewportMode('manual');
+    store().setRange2D(3, -3, -2, 2, 0.5);
+    store().setExpression('x', 'explicit');
+
+    await store().compute();
+
+    expect(graphMock).not.toHaveBeenCalled();
+    expect(store().error).toBe('범위의 최소값이 최대값보다 작아야 합니다.');
+  });
+
+  it('모드를 바꾸면 이전 화면 범위를 버리고, 같은 모드를 다시 누르면 유지한다', () => {
+    const view = { xMin: 90, xMax: 110, yMin: -5, yMax: 5, pxPerUnit: 40 };
+    store().setViewportBounds(view);
+    store().setViewportMode('auto');
+    expect(store().viewportBounds).toEqual(view);
+    store().setViewportMode('manual');
+    expect(store().viewportBounds).toBeNull();
   });
 });
 
 describe('compute: 결과 반영', () => {
+  it('요청마다 더 큰 번호를 보낸다 (백엔드가 이전 계산을 중단하는 기준)', async () => {
+    graphMock.mockResolvedValue(pts(1));
+    store().setExpression('x', 'explicit');
+    await store().compute();
+    store().setExpression('x+1', 'explicit');
+    await store().compute();
+
+    const [first, second] = graphMock.mock.calls.map(([, id]) => id);
+    expect(second).toBeGreaterThan(first);
+  });
+
+  it('그릴 곡선이 없으면 안내하고, 곡선이 생기면 지운다', async () => {
+    store().setExpression('((x-y)^(2))-(0)', 'implicit');
+    implicitMock.mockResolvedValue([]);
+    await store().compute();
+    expect(store().notice).toContain('곡선을 찾지 못했습니다');
+    expect(store().error).toBeNull();
+
+    // 점 하나짜리 조각은 그릴 선이 없음
+    store().setExpression('sqrt(-x^(2))', 'explicit');
+    graphMock.mockResolvedValue([[0, 0]]);
+    await store().compute();
+    expect(store().notice).toContain('그릴 곡선이 없습니다');
+
+    store().setExpression('x', 'explicit');
+    graphMock.mockResolvedValue(pts(1));
+    await store().compute();
+    expect(store().notice).toBeNull();
+  });
+
   it('늦게 도착한 이전 요청의 결과는 버린다', async () => {
-    const first = deferred<Point[][]>();
-    const second = deferred<Point[][]>();
+    const first = deferred<Curve[]>();
+    const second = deferred<Curve[]>();
     graphMock.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
 
     store().setExpression('x', 'explicit');
@@ -111,7 +167,7 @@ describe('compute: 결과 반영', () => {
   });
 
   it('이전 요청의 오류도 최신 결과를 덮어쓰지 않는다', async () => {
-    const first = deferred<Point[][]>();
+    const first = deferred<Curve[]>();
     graphMock.mockReturnValueOnce(first.promise).mockResolvedValueOnce(pts(2));
 
     store().setExpression('x+', 'explicit');
@@ -183,37 +239,27 @@ describe('compute: 캐시', () => {
 
 describe('compute: 아주 큰 y 값 자르기', () => {
   /** (0, 0) → (1, 1e250): e^{x²} 처럼 SVG(float32) 로 그릴 수 없는 값 */
-  const huge: Point[][] = [
-    [
-      { x: 0, y: 0 },
-      { x: 1, y: 1e250 },
-    ],
-  ];
-  const ys = () => store().curves.flat().map((p) => p.y);
+  const huge: Curve[] = [[0, 0, 1, 1e250]];
+  const ys = () => store().curves.flat().filter((_, i) => i % 2 === 1);
 
   it('explicit 곡선은 계산 범위 위아래 높이 ×10 밖을 잘라서 그린다', async () => {
     graphMock.mockResolvedValue(huge);
-    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10 });
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10, pxPerUnit: 40 });
     store().setExpression('e^(x^(2))', 'explicit');
 
     await store().compute();
 
     // 계산 범위 y [-15, 15] (여유 25%), 높이 30 → [-315, 315]
-    expect(store().curves).toEqual([
-      [
-        { x: 0, y: 0 },
-        { x: 315 / 1e250, y: 315 },
-      ],
-    ]);
+    expect(store().curves).toEqual([[0, 0, 315 / 1e250, 315]]);
   });
 
   it('세로로만 팬하면 캐시를 쓰고 새 y 범위로 다시 자른다', async () => {
     graphMock.mockResolvedValue(huge);
-    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10 });
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: -10, yMax: 10, pxPerUnit: 40 });
     store().setExpression('e^(x^(2))', 'explicit');
     await store().compute();
 
-    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: 990, yMax: 1010 });
+    store().setViewportBounds({ xMin: -10, xMax: 10, yMin: 990, yMax: 1010, pxPerUnit: 40 });
     await store().compute();
 
     expect(graphMock).toHaveBeenCalledTimes(1);

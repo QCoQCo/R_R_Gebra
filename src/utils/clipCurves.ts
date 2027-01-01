@@ -1,4 +1,6 @@
-import type { Point } from '../api';
+import type { Curve } from '../api';
+
+type Point = [x: number, y: number];
 
 /**
  * 곡선들을 y ∈ [lo, hi] 띠 안쪽만 남기도록 자른다.
@@ -11,20 +13,17 @@ import type { Point } from '../api';
  * 띠 밖으로 나갔다 들어오는 곡선은 여러 조각으로 나뉜다.
  * 모든 점이 띠 안인 곡선은 그대로 (같은 배열) 돌려준다.
  */
-export function clipCurvesY(curves: Point[][], lo: number, hi: number): Point[][] {
-  if (curves.every((curve) => curve.every((p) => p.y >= lo && p.y <= hi))) return curves;
-  return curves.flatMap((curve) => clipCurveY(curve, lo, hi));
+export function clipCurvesY(curves: Curve[], lo: number, hi: number): Curve[] {
+  const inside = (curve: Curve) => curve.every((v, i) => i % 2 === 0 || (v >= lo && v <= hi));
+  if (curves.every(inside)) return curves;
+  return curves.flatMap((curve) => (inside(curve) ? [curve] : clipCurveY(curve, lo, hi)));
 }
 
-function clipCurveY(curve: Point[], lo: number, hi: number): Point[][] {
-  if (curve.length < 2) return curve.every((p) => p.y >= lo && p.y <= hi) ? [curve] : [];
-
-  const pieces: Point[][] = [];
-  let current: Point[] = [];
-  for (let i = 0; i + 1 < curve.length; i++) {
-    const p = curve[i];
-    const q = curve[i + 1];
-    const clipped = clipSegmentY(p, q, lo, hi);
+function clipCurveY(curve: Curve, lo: number, hi: number): Curve[] {
+  const pieces: Curve[] = [];
+  let current: Curve = [];
+  for (let i = 0; i + 3 < curve.length; i += 2) {
+    const clipped = clipSegmentY([curve[i], curve[i + 1]], [curve[i + 2], curve[i + 3]], lo, hi);
     if (clipped === null) {
       // 선분 전체가 띠 밖
       if (current.length > 0) pieces.push(current);
@@ -32,8 +31,8 @@ function clipCurveY(curve: Point[], lo: number, hi: number): Point[][] {
       continue;
     }
     const [start, end, leaves] = clipped;
-    if (current.length === 0) current.push(start);
-    current.push(end);
+    if (current.length === 0) current.push(...start);
+    current.push(...end);
     if (leaves) {
       // 띠 밖으로 나감
       pieces.push(current);
@@ -49,14 +48,16 @@ function clipCurveY(curve: Point[], lo: number, hi: number): Point[][] {
  * 잘린 끝은 y 를 경계값 그대로 쓴다. 양 끝이 ±1e308 처럼 커도 넘치지 않도록 절반으로 줄여 계산.
  */
 function clipSegmentY(p: Point, q: Point, lo: number, hi: number): [Point, Point, boolean] | null {
-  const dy = q.y / 2 - p.y / 2;
-  if (dy === 0) return p.y >= lo && p.y <= hi ? [p, q, false] : null;
+  const [px, py] = p;
+  const [qx, qy] = q;
+  const dy = qy / 2 - py / 2;
+  if (dy === 0) return py >= lo && py <= hi ? [p, q, false] : null;
   // 경계 lo, hi 를 지나는 위치 (선분 위 매개변수 t). 올라가는 선분이면 lo 가 먼저
-  const tLo = (lo / 2 - p.y / 2) / dy;
-  const tHi = (hi / 2 - p.y / 2) / dy;
+  const tLo = (lo / 2 - py / 2) / dy;
+  const tHi = (hi / 2 - py / 2) / dy;
   const [tIn, yIn, tOut, yOut] = tLo < tHi ? [tLo, lo, tHi, hi] : [tHi, hi, tLo, lo];
   if (tIn > 1 || tOut < 0) return null;
-  const at = (t: number, y: number): Point => ({ x: p.x + t * (q.x - p.x), y });
+  const at = (t: number, y: number): Point => [px + t * (qx - px), y];
   const start = tIn <= 0 ? p : at(tIn, yIn);
   const end = tOut >= 1 ? q : at(tOut, yOut);
   return [start, end, tOut < 1];

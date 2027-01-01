@@ -35,6 +35,26 @@
   }
 }
 
+/* 곡선을 찾지 못했다는 안내. 그래프 위에 띄우고 팬/줌은 막지 않음 */
+.notice {
+  position: absolute;
+  top: var(--space-md);
+  left: 50%;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--space-md));
+  margin: 0;
+  padding: var(--space-sm) var(--space-lg);
+  color: var(--color-text);
+  background: var(--color-bg-elevated);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  font-size: 0.9rem;
+  pointer-events: none;
+  z-index: 5;
+}
+
 /* 4.7 스피너 통일 - 32px, 변수 색상 */
 .loadingSpinner {
   width: 32px;

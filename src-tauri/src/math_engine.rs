@@ -77,6 +77,9 @@ pub const MAX_GRAPH_SAMPLES: usize = 100_000;
 /// 암시적 방정식 격자 한 변의 최대 크기 (grid_size² 번 평가)
 pub const MAX_GRID_SIZE: u32 = 1024;
 
+/// 암시적 곡선 선분 수 상한. 넘으면 격자를 줄인다 (프론트 렌더링이 멈추지 않는 크기)
+const MAX_IMPLICIT_SEGMENTS: usize = 200_000;
+
 /// 불연속 판정 시 구간을 좁혀 들어가는 최대 횟수
 const DISCONTINUITY_BISECTIONS: usize = 30;
 
@@ -92,38 +95,175 @@ fn sample_positions(x_min: f64, x_max: f64, step: f64) -> impl Iterator<Item = f
     (0..=intervals).map(move |i| if i == intervals { x_max } else { x_min + i as f64 * step })
 }
 
+/// 샘플 사이 봉우리가 양 끝 값의 이 배수를 넘으면 점근선으로 본다
+const POLE_GROWTH: f64 = 1e6;
+
+/// 봉우리 위치를 좁히는 묶음 수와 묶음당 횟수 (한 번에 구간이 2/3 로 줄어 전부 60번이면 10⁻¹¹ 배)
+const PEAK_ROUNDS: usize = 3;
+const PEAK_STEPS_PER_ROUND: usize = 20;
+
+/// 한 묶음 동안 봉우리가 높아진 양이 앞 묶음의 이 비율보다 작으면 유한한 봉우리로 본다.
+/// (매끈한 봉우리는 0 에 가깝고, ln|x| 는 1, 1/x² 는 훨씬 큼)
+const PEAK_GROWTH_RATIO: f64 = 0.4;
+
+/// 정의역 경계를 이분법으로 좁히는 최대 횟수. 보통 50여 번이면 f64 한계에 닿지만,
+/// 경계가 0 이면(ln x) 가장 작은 수(2^-1074)까지 갈 수 있다.
+const MAX_EDGE_BISECTIONS: usize = 1100;
+
+/// 샘플과 곡선 끝 사이에 채우는 점 수. 남은 거리를 절반씩 줄여 가며 놓으므로 마지막 점은 끝에서 샘플 간격의
+/// 1/1024 이내 → 화면에서 끝과 같은 x
+const EDGE_DETAIL_POINTS: i32 = 10;
+
+/// 곡선 끝을 보강하는 점의 총 개수 상한 (거의 모든 샘플 사이가 끊긴 식에서 결과가 몇 배로 불어나는 것 방지)
+const MAX_EDGE_POINTS: usize = 100_000;
+
+/// 정의된 점 inside 에서 정의되지 않는 x = outside 쪽으로 좁혀 가며 찾은, 정의역 경계 직전의 마지막 점.
+fn domain_edge(f: &dyn Fn(f64) -> f64, inside: &Point, outside: f64) -> Point {
+    let mut edge = inside.clone();
+    let mut hi = outside;
+    for _ in 0..MAX_EDGE_BISECTIONS {
+        let x = edge.x + (hi - edge.x) * 0.5;
+        if x == edge.x || x == hi {
+            break;
+        }
+        let y = f(x);
+        if y.is_finite() {
+            edge = Point { x, y };
+        } else {
+            hi = x;
+        }
+    }
+    edge
+}
+
 /// 인접한 두 샘플 a, b 사이가 끊겨 있는지(점근선, 계단 등) 판정한다.
+/// 이어져 있으면 None, 끊겨 있으면 끊긴 곳 바로 (왼쪽 점, 오른쪽 점).
 /// 변화가 큰 쪽으로 구간을 계속 좁혀 들어가며, 연속 함수면 변화량이 구간과 함께 줄어들고
 /// 불연속이면 줄지 않거나(계단) 커지거나(점근선) 도중에 정의되지 않는 점을 만난다.
-fn is_discontinuous(f: &dyn Fn(f64) -> f64, mut a: Point, mut b: Point) -> bool {
+fn find_break(f: &dyn Fn(f64) -> f64, a: &Point, b: &Point) -> Option<(Point, Point)> {
     // 값 크기에 비해 아주 작은 변화(부동소수점 잡음 수준)는 연속으로 본다.
     // a, b가 같은 값이어도(1/x² 를 대칭으로 샘플링) 사이에 점근선이 있을 수 있으므로 0을 기준으로 두지 않음.
     let scale = a.y.abs().max(b.y.abs()).max(1.0);
     let threshold = 0.1 * (b.y - a.y).abs().max(1e-6 * scale);
 
+    // 1/x², ln|x| 처럼 양쪽이 같은 방향으로 치솟는 점근선은 변화가 큰 쪽만 따라가면 놓칠 수 있어 먼저 찾아본다
+    if let Some(pole) = find_pole(f, a, b, 1.0, scale).or_else(|| find_pole(f, a, b, -1.0, scale)) {
+        return Some(pole);
+    }
+
+    let (mut lo, mut hi) = (a.clone(), b.clone());
+
     for _ in 0..DISCONTINUITY_BISECTIONS {
-        let xm = a.x + (b.x - a.x) * DISCONTINUITY_SPLIT;
-        let ym = f(xm);
-        if !ym.is_finite() {
-            return true;
+        let x = lo.x + (hi.x - lo.x) * DISCONTINUITY_SPLIT;
+        let y = f(x);
+        if !y.is_finite() {
+            return Some((domain_edge(f, &lo, x), domain_edge(f, &hi, x)));
         }
-        let m = Point { x: xm, y: ym };
-        if (m.y - a.y).abs() >= (b.y - m.y).abs() {
-            b = m;
+        let m = Point { x, y };
+        if (m.y - lo.y).abs() >= (hi.y - m.y).abs() {
+            hi = m;
         } else {
-            a = m;
+            lo = m;
         }
-        if (b.y - a.y).abs() < threshold {
-            return false;
+        if (hi.y - lo.y).abs() < threshold {
+            return None;
         }
     }
-    true
+    Some((lo, hi))
 }
+
+/// a, b 사이에서 sign·f 가 가장 높은 곳을 삼등분으로 좁혀 가며, 끝없이 높아지면(점근선) 그 (왼쪽 점, 오른쪽 점)을 반환.
+/// 샘플보다 높은 곳이 없거나 높이가 수렴하면 None
+fn find_pole(f: &dyn Fn(f64) -> f64, a: &Point, b: &Point, sign: f64, scale: f64) -> Option<(Point, Point)> {
+    let ends = (sign * a.y).max(sign * b.y);
+    let (mut lo, mut hi) = (a.clone(), b.clone());
+    let (mut best, mut prev_best, mut prev_growth) = (ends, ends, 0.0);
+    for _ in 0..PEAK_ROUNDS {
+        for step in 0..PEAK_STEPS_PER_ROUND {
+            let third = (hi.x - lo.x) / 3.0;
+            let [p, q] = [lo.x + third, hi.x - third].map(|x| Point { x, y: f(x) });
+            for m in [&p, &q] {
+                if !m.y.is_finite() {
+                    return Some((domain_edge(f, a, m.x), domain_edge(f, b, m.x)));
+                }
+                best = best.max(sign * m.y);
+            }
+            if sign * p.y >= sign * q.y {
+                hi = q;
+            } else {
+                lo = p;
+            }
+            if lo.y.abs().min(hi.y.abs()) > POLE_GROWTH * scale {
+                return Some((lo, hi));
+            }
+            // 대부분의 구간(단조)은 여기서 바로 끝남
+            if step == 2 && best <= ends {
+                return None;
+            }
+        }
+        let growth = best - prev_best;
+        if growth <= PEAK_GROWTH_RATIO * prev_growth {
+            return None;
+        }
+        (prev_best, prev_growth) = (best, growth);
+    }
+    Some((lo, hi))
+}
+
+/// 샘플 from 에서 곡선 끝 edge 까지 채울 점들 (from 제외, edge 포함).
+/// 두 점만 곧게 이으면 간격이 큰 수동 모드에서 점근선으로 휘는 모양이 사라진다.
+fn edge_points(f: &dyn Fn(f64) -> f64, from: &Point, edge: &Point) -> Vec<Point> {
+    if from.x == edge.x {
+        return Vec::new();
+    }
+    (1..=EDGE_DETAIL_POINTS)
+        .map(|k| edge.x + (from.x - edge.x) * 0.5f64.powi(k))
+        .map(|x| Point { x, y: f(x) })
+        .filter(|p| p.y.is_finite())
+        .chain(std::iter::once(edge.clone()))
+        .collect()
+}
+
+/// 연속 구간을 모은다. 구간의 끝을 보강하는 점은 총 MAX_EDGE_POINTS 개까지만 더한다.
+#[derive(Default)]
+struct Pieces {
+    done: Vec<Vec<Point>>,
+    current: Vec<Point>,
+    edge_points: usize,
+}
+
+impl Pieces {
+    fn take_edge(&mut self, points: Vec<Point>) -> Vec<Point> {
+        if self.edge_points + points.len() > MAX_EDGE_POINTS {
+            return Vec::new();
+        }
+        self.edge_points += points.len();
+        points
+    }
+
+    /// 지금 구간을 끊긴 곳까지 늘리고 닫는다
+    fn close(&mut self, edge: Vec<Point>) {
+        let edge = self.take_edge(edge);
+        self.current.extend(edge);
+        self.done.push(std::mem::take(&mut self.current));
+    }
+
+    /// 끊긴 곳에서 시작하는 새 구간. edge 는 샘플 → 끊긴 곳 순서이므로 뒤집어 넣는다
+    fn open(&mut self, edge: Vec<Point>) {
+        self.current = self.take_edge(edge);
+        self.current.reverse();
+    }
+}
+
+/// 새 요청이 들어와 중단된 계산이 돌려주는 오류 (프론트는 최신 요청이 아니므로 무시)
+const CANCELLED: &str = "cancelled";
 
 /// Parses formula string, optionally stripping "y = " prefix, and samples y=f(x) over [x_min, x_max].
 /// Returns continuous pieces of the curve: a new piece starts where y is undefined (inf/nan)
 /// or the function jumps (asymptote, step), so the frontend never draws lines across them.
-pub fn calculate_graph(request: GraphRequest) -> Result<Vec<Vec<Point>>, String> {
+/// 구간 끝은 샘플에서 멈추지 않고 정의역 경계·점근선 바로 앞까지 늘린다.
+/// cancelled 가 true 를 돌려주면 계산을 중단한다.
+pub fn calculate_graph(request: GraphRequest, cancelled: &dyn Fn() -> bool) -> Result<Vec<Vec<Point>>, String> {
     let formula = request
         .formula
         .trim()
@@ -167,33 +307,45 @@ pub fn calculate_graph(request: GraphRequest) -> Result<Vec<Vec<Point>>, String>
         ));
     }
 
-    let mut pieces: Vec<Vec<Point>> = Vec::new();
-    let mut current: Vec<Point> = Vec::new();
-    // current 의 마지막 점 이후 건너뛴(정의되지 않은) 샘플 수
-    let mut skipped = 0usize;
+    let mut pieces = Pieces::default();
+    // 마지막 정의된 샘플 이후 건너뛴(정의되지 않은) 샘플들의 (처음 x, 마지막 x, 개수)
+    let mut skipped: Option<(f64, f64, usize)> = None;
+    // 정의된 점 p 에서 정의되지 않는 x = outside 직전까지의 점들
+    let edge_toward = |p: &Point, outside: f64| edge_points(&func, p, &domain_edge(&func, p, outside));
 
     for x in sample_positions(request.x_min, request.x_max, request.step) {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         let y = func(x);
         if !y.is_finite() {
-            skipped += 1;
+            skipped = Some(skipped.map_or((x, x, 1), |(first, _, n)| (first, x, n + 1)));
             continue;
         }
         let p = Point { x, y };
-        if let Some(prev) = current.last() {
+        match (pieces.current.last().cloned(), skipped.take()) {
+            (None, None) => {}
+            (None, Some((_, last, _))) => pieces.open(edge_toward(&p, last)),
+            (Some(prev), Some((first, last, n))) if n > 1 => {
+                pieces.close(edge_toward(&prev, first));
+                pieces.open(edge_toward(&p, last));
+            }
             // 샘플 하나만 빠진 경우(sin(x)/x 의 x=0 같은 제거 가능한 점)는 양옆이 이어지면 그대로 연결
-            let connected = skipped <= 1 && !is_discontinuous(&func, prev.clone(), p.clone());
-            if !connected {
-                pieces.push(std::mem::take(&mut current));
+            (Some(prev), _) => {
+                if let Some((left, right)) = find_break(&func, &prev, &p) {
+                    pieces.close(edge_points(&func, &prev, &left));
+                    pieces.open(edge_points(&func, &p, &right));
+                }
             }
         }
-        current.push(p);
-        skipped = 0;
+        pieces.current.push(p);
     }
-    if !current.is_empty() {
-        pieces.push(current);
+    if let Some(prev) = pieces.current.last().cloned() {
+        let edge = skipped.map_or(Vec::new(), |(first, _, _)| edge_toward(&prev, first));
+        pieces.close(edge);
     }
 
-    Ok(pieces)
+    Ok(pieces.done)
 }
 
 /// Marching squares lookup: case_index -> list of (edge_a, edge_b) pairs for segments.
@@ -264,7 +416,7 @@ fn eval_cell(f: &dyn Fn(f64, f64) -> f64, x: f64, y: f64) -> Option<f64> {
 /// Linear interpolation: t such that (1-t)*v0 + t*v1 = 0 => t = -v0/(v1-v0)
 fn lerp_zero(v0: f64, v1: f64) -> Option<f64> {
     let d = v1 - v0;
-    if d.abs() < 1e-15 {
+    if d == 0.0 {
         return None;
     }
     let t = -v0 / d;
@@ -359,6 +511,7 @@ fn march_cell(
 ) {
     let [v00, v10, v11, v01] = v;
     let sign = |v: f64| v >= 0.0;
+    let eps = (x1 - x0).min(y1 - y0) * SEGMENT_EPS_RATIO;
     let idx = (sign(v00) as u8) | ((sign(v10) as u8) << 1) | ((sign(v11) as u8) << 2) | ((sign(v01) as u8) << 3);
 
     // 변의 양 끝 (시작점, 끝점, 시작값, 끝값). 이웃 셀과 같은 방향이라 공유 변의 판정·교차점이 같음
@@ -390,7 +543,7 @@ fn march_cell(
     for seg in edges {
         if let (Some(p1), Some(p2)) = (edge_points(seg.0), edge_points(seg.1)) {
             // 꼭짓점이 정확히 곡선 위(f=0)면 두 끝점이 같은 길이 0 선분이 생김
-            if !point_eq(&p1, &p2, SEGMENT_EPS) {
+            if !point_eq(&p1, &p2, eps) {
                 out.push((p1, p2));
             }
         }
@@ -452,7 +605,8 @@ impl SubGrid {
 
 /// Compute contour segments for f(x,y)=0 using marching squares.
 /// Returns Vec of contours, each contour is Vec<Point>.
-pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, String> {
+/// cancelled 가 true 를 돌려주면 계산을 중단한다.
+pub fn calculate_implicit(request: ImplicitRequest, cancelled: &dyn Fn() -> bool) -> Result<Vec<Vec<Point>>, String> {
     let formula = parse_implicit_formula(&request.formula)?;
 
     let expr: meval::Expr = formula.parse().map_err(|e| {
@@ -480,7 +634,23 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
         return Err(format!("grid_size must be at most {}", MAX_GRID_SIZE));
     }
 
-    let n = request.grid_size as usize;
+    // 선분이 너무 많으면(축소한 sin(x·y) 등 격자보다 촘촘한 무늬) 격자를 절반씩 줄여 다시 계산
+    let mut n = request.grid_size as usize;
+    loop {
+        if let Some(curves) = trace_contours(&func, &request, n, cancelled)? {
+            return Ok(curves);
+        }
+        n /= 2;
+    }
+}
+
+/// n × n 격자로 등고선을 구한다. 선분이 MAX_IMPLICIT_SEGMENTS 를 넘으면 도중에 멈추고 None.
+fn trace_contours(
+    func: &dyn Fn(f64, f64) -> f64,
+    request: &ImplicitRequest,
+    n: usize,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<Vec<Vec<Point>>>, String> {
     let cells = n - 1;
     let dx = (request.x_max - request.x_min) / cells as f64;
     let dy = (request.y_max - request.y_min) / cells as f64;
@@ -488,10 +658,13 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
     let ys = grid_lines(request.y_min, request.y_max, n, GRID_OFFSET_Y);
 
     // Build value grid: grid[ix][iy] = f(xs[ix], ys[iy])
-    let grid: Vec<Vec<Option<f64>>> = xs
-        .iter()
-        .map(|&x| ys.iter().map(|&y| eval_cell(&func, x, y)).collect())
-        .collect();
+    let mut grid: Vec<Vec<Option<f64>>> = Vec::with_capacity(n);
+    for &x in &xs {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
+        grid.push(ys.iter().map(|&y| eval_cell(func, x, y)).collect());
+    }
     let corners = |ix: usize, iy: usize| -> Option<[f64; 4]> {
         Some([grid[ix][iy]?, grid[ix + 1][iy]?, grid[ix + 1][iy + 1]?, grid[ix][iy + 1]?])
     };
@@ -500,13 +673,16 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
     //    (격자 한 칸보다 가는 띠 — |xy| = 0.1 의 축 근처 등. 기본 격자로는 통째로 놓침)
     let mut queue: Vec<(usize, usize)> = Vec::new();
     for ix in 0..cells {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         for iy in 0..cells {
             let Some(v) = corners(ix, iy) else { continue };
             let above = v[0] >= 0.0;
             if v.iter().any(|&c| (c >= 0.0) != above) || !may_cross_inside(&grid, ix, iy, &v) {
                 continue;
             }
-            let center = eval_cell(&func, (xs[ix] + xs[ix + 1]) / 2.0, (ys[iy] + ys[iy + 1]) / 2.0);
+            let center = eval_cell(func, (xs[ix] + xs[ix + 1]) / 2.0, (ys[iy] + ys[iy + 1]) / 2.0);
             if matches!(center, Some(c) if (c >= 0.0) != above) {
                 queue.push((ix, iy));
             }
@@ -518,11 +694,14 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
     let mut seen: HashSet<(usize, usize)> = queue.iter().copied().collect();
     let mut refined: HashMap<(usize, usize), SubGrid> = HashMap::new();
     while let Some((ix, iy)) = queue.pop() {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         if seen.len() > MAX_REFINED_CELLS {
             refined.clear(); // 계산량 폭주 → 세분화 없이 기본 격자 결과 사용
             break;
         }
-        let sub = SubGrid::new(&func, xs[ix], xs[ix + 1], ys[iy], ys[iy + 1]);
+        let sub = SubGrid::new(func, xs[ix], xs[ix + 1], ys[iy], ys[iy + 1]);
         let neighbors = [
             (0, iy + 1 < cells, (ix, iy + 1)),        // top
             (1, ix + 1 < cells, (ix + 1, iy)),        // right
@@ -540,12 +719,18 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
     // 3) Marching squares: 세분화한 셀은 하위 격자로, 나머지는 기본 격자로
     let mut segments: Vec<(Point, Point)> = Vec::new();
     for ix in 0..cells {
+        if cancelled() {
+            return Err(CANCELLED.to_string());
+        }
         for iy in 0..cells {
             if let Some(sub) = refined.get(&(ix, iy)) {
-                sub.march(&func, &mut segments);
+                sub.march(func, &mut segments);
             } else if let Some(v) = corners(ix, iy) {
-                march_cell(&func, xs[ix], xs[ix + 1], ys[iy], ys[iy + 1], v, &mut segments);
+                march_cell(func, xs[ix], xs[ix + 1], ys[iy], ys[iy + 1], v, &mut segments);
             }
+        }
+        if segments.len() > MAX_IMPLICIT_SEGMENTS {
+            return Ok(None);
         }
     }
 
@@ -553,11 +738,11 @@ pub fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, S
     // 끝점 비교 단위: 셀 크기의 백만분의 일 (같은 공유 변 위의 점은 비트 단위로 같고,
     // 꼭짓점(t=0/1)에서 생기는 반올림 차이만 흡수하면 됨)
     let curves = connect_segments(segments, dx.min(dy) * 1e-6);
-    Ok(curves)
+    Ok(Some(curves))
 }
 
-/// 선분 끝점을 같은 점으로 볼 허용 오차
-const SEGMENT_EPS: f64 = 1e-10;
+/// 선분의 두 끝점을 같은 점으로 볼 허용 오차 (셀 크기 대비 비율. 절대값이면 아주 좁은 범위에서 정상 선분까지 버려짐)
+const SEGMENT_EPS_RATIO: f64 = 1e-9;
 
 fn point_eq(a: &Point, b: &Point, eps: f64) -> bool {
     (a.x - b.x).abs() < eps && (a.y - b.y).abs() < eps
@@ -619,6 +804,10 @@ fn connect_segments(segments: Vec<(Point, Point)>, quantum: f64) -> Vec<Vec<Poin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn calculate_graph(request: GraphRequest) -> Result<Vec<Vec<Point>>, String> {
+        super::calculate_graph(request, &|| false)
+    }
 
     fn req(formula: &str, x_min: f64, x_max: f64, step: f64) -> GraphRequest {
         GraphRequest {
@@ -757,6 +946,83 @@ mod tests {
         assert_eq!(piece_ranges("cos(x)", -1.0, 1.0, 0.04).len(), 1);
     }
 
+    /// 구간별 (첫 점, 마지막 점). 간격 0.064 = 앱 기본 화면과 비슷한 밀도
+    fn piece_ends(formula: &str, x_min: f64, x_max: f64, step: f64) -> Vec<(Point, Point)> {
+        calculate_graph(req(formula, x_min, x_max, step))
+            .unwrap()
+            .iter()
+            .map(|piece| (piece[0].clone(), piece[piece.len() - 1].clone()))
+            .collect()
+    }
+
+    #[test]
+    fn test_curve_reaches_domain_edge() {
+        use std::f64::consts::FRAC_PI_2;
+        // 예전엔 마지막 샘플에서 끝나 x축에서 0.1 넘게 떠 있었음
+        let circle = piece_ends("sqrt(1-x^2)", -10.0, 10.0, 0.064);
+        assert_eq!(circle.len(), 1);
+        assert!(circle[0].0.y.abs() < 1e-6 && circle[0].1.y.abs() < 1e-6, "{:?}", circle);
+        let asin = piece_ends("asin(x)", -10.0, 10.0, 0.064);
+        assert!((asin[0].0.y + FRAC_PI_2).abs() < 1e-6 && (asin[0].1.y - FRAC_PI_2).abs() < 1e-6, "{:?}", asin);
+        // ln x 는 x → 0 에서 화면 아래까지 내려감
+        assert!(piece_ends("ln(x)", -10.0, 10.0, 0.064)[0].0.y < -500.0);
+        // 샘플 사이에 들어가는 좁은 미정의 구간도 양쪽 경계까지
+        let gap = piece_ends("sqrt(x^2-0.0001)", -1.0, 1.0, 0.064);
+        assert_eq!(gap.len(), 2);
+        assert!(gap[0].1.y < 1e-6 && gap[1].0.y < 1e-6, "{:?}", gap);
+    }
+
+    #[test]
+    fn test_curve_reaches_asymptote_and_jump() {
+        // 10배 축소한 1/x: 예전엔 y = ±3.3 에서 끝남
+        let inverse = piece_ends("1/x", -100.0, 100.0, 0.64);
+        assert_eq!(inverse.len(), 2);
+        assert!(inverse[0].1.y < -1e6 && inverse[1].0.y > 1e6, "{:?}", inverse);
+        let tan = piece_ends("tan(x)", -5.0, 5.0, 0.128);
+        for pair in tan.windows(2) {
+            assert!(pair[0].1.y > 1e6 && pair[1].0.y < -1e6, "{:?}", tan);
+        }
+        // 계단은 점프 위치까지 그어지고 높이는 그대로
+        let floor = piece_ends("floor(x)", -2.5, 2.5, 0.64);
+        for pair in floor.windows(2) {
+            assert!((pair[0].1.x - pair[1].0.x).abs() < 1e-6, "{:?}", floor);
+            assert_eq!(pair[1].0.y - pair[0].1.y, 1.0);
+        }
+    }
+
+    #[test]
+    fn test_asymmetric_even_pole_is_split() {
+        // 점근선이 변화가 작은 쪽 절반에 있는 경우 (예전엔 이어진 곡선으로 판정)
+        for (x_min, x_max, step) in [(-10.0, 10.0, 0.064), (-100.0, 100.0, 0.64), (-1.0, 1.1, 0.03), (-7.0, 7.0, 0.1003)] {
+            for formula in ["1/x^2", "1/(x-1)^2-50", "1/abs(x)"] {
+                let ends = piece_ends(formula, x_min, x_max, step);
+                assert_eq!(ends.len(), 2, "{} step {}: {:?}", formula, step, ends);
+                assert!(ends[0].1.y > 1e4 && ends[1].0.y > 1e4, "{} step {}: {:?}", formula, step, ends);
+            }
+            // 천천히 내려가는 로그 점근선
+            let ends = piece_ends("ln(abs(x))", x_min, x_max, step);
+            assert_eq!(ends.len(), 2, "ln|x| step {}: {:?}", step, ends);
+            assert!(ends[0].1.y < -20.0 && ends[1].0.y < -20.0, "ln|x| step {}: {:?}", step, ends);
+        }
+        // 유한한 뾰족점·좁은 봉우리는 끊지 않음
+        for formula in ["abs(x)^(1/3)", "abs(x)", "1/(x^2+0.0001)", "sin(20*x)", "x^2", "exp(-1000*x^2)"] {
+            assert_eq!(piece_ends(formula, -10.0, 10.0, 0.0641).len(), 1, "{}", formula);
+        }
+    }
+
+    #[test]
+    fn test_edge_points_are_bounded() {
+        // 샘플마다 점근선을 여러 번 지나는 식: 보강 점이 상한을 넘지 않음
+        let total = points(req("tan(100000*x)", 0.0, 1000.0, 0.01)).len();
+        assert!(total <= MAX_GRAPH_SAMPLES + 1 + MAX_EDGE_POINTS, "{} points", total);
+    }
+
+    #[test]
+    fn test_cancelled_graph_stops() {
+        let r = super::calculate_graph(req("x", 0.0, 1.0, 0.1), &|| true);
+        assert_eq!(r.unwrap_err(), CANCELLED);
+    }
+
     #[test]
     fn test_removable_singularity_stays_connected() {
         // sin(x)/x: x=0 샘플만 NaN → 양옆이 이어지므로 한 구간
@@ -835,8 +1101,7 @@ mod tests {
     fn test_inf_nan_filtered() {
         // 1/x at x=0 gives inf, should be filtered
         let pts = points(req("1/x", -1.0, 1.0, 0.5));
-        // x=-1, -0.5, 0, 0.5, 1 -> 0 gives inf, filtered
-        assert!(pts.len() < 5);
+        assert!(pts.iter().all(|p| p.x != 0.0));
         assert!(pts.iter().all(|p| p.y.is_finite()));
     }
 
@@ -893,6 +1158,10 @@ mod tests {
 #[cfg(test)]
 mod implicit_tests {
     use super::*;
+
+    fn calculate_implicit(request: ImplicitRequest) -> Result<Vec<Vec<Point>>, String> {
+        super::calculate_implicit(request, &|| false)
+    }
 
     fn imp_req(formula: &str, x_min: f64, x_max: f64, y_min: f64, y_max: f64, grid: u32) -> ImplicitRequest {
         ImplicitRequest {
@@ -971,6 +1240,37 @@ mod implicit_tests {
             let distance = ((p.x * p.y).abs() - 0.1).abs() / p.x.hypot(p.y);
             assert!(distance < 0.025, "point ({}, {}) is {} away from |xy| = 0.1", p.x, p.y, distance);
         }
+    }
+
+    #[test]
+    fn test_tolerance_is_relative() {
+        // 값이 아주 작은 식, 아주 좁은 범위에서도 한 곡선
+        for (formula, r) in [("(x-y)/10^16", 10.0), ("y-x", 5e-7), ("y-x", 5e-9)] {
+            let curves = calculate_implicit(imp_req(formula, -r, r, -r, r, 320)).unwrap();
+            assert_eq!(curves.len(), 1, "{} on ±{}", formula, r);
+        }
+    }
+
+    #[test]
+    fn test_dense_result_falls_back_to_coarser_grid() {
+        let r = 240.0;
+        let curves = calculate_implicit(imp_req("sin(x*y)", -r, r, -r, r, 1024)).unwrap();
+        let segments: usize = curves.iter().map(|c| c.len() - 1).sum();
+        assert!(segments > 0 && segments <= MAX_IMPLICIT_SEGMENTS, "{} segments", segments);
+    }
+
+    #[test]
+    fn test_cancel_stops_midway() {
+        use std::cell::Cell;
+        // 격자를 계산하는 도중 새 요청이 들어온 경우
+        let calls = Cell::new(0);
+        let cancelled = || {
+            calls.set(calls.get() + 1);
+            calls.get() > 10
+        };
+        let r = super::calculate_implicit(imp_req("x^2+y^2-1", -2.0, 2.0, -2.0, 2.0, 1024), &cancelled);
+        assert_eq!(r.unwrap_err(), CANCELLED);
+        assert_eq!(calls.get(), 11);
     }
 
     #[test]

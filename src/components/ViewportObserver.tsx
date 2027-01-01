@@ -1,6 +1,7 @@
 import { useEffect, useRef } from 'react';
-import { usePaneContext } from 'mafs';
-import type { ViewportBounds } from '../store/graphStore';
+import { usePaneContext, useTransformContext } from 'mafs';
+import { quantizeScale } from '../constants';
+import type { Viewport, ViewportBounds } from '../store/graphStore';
 import { X_RANGE_LIMIT } from '../store/graphStore';
 
 function clampBounds(bounds: ViewportBounds): ViewportBounds {
@@ -28,7 +29,7 @@ function clampBounds(bounds: ViewportBounds): ViewportBounds {
 interface ViewportObserverProps {
   width: number;
   height: number;
-  onBoundsChange: (bounds: ViewportBounds) => void;
+  onBoundsChange: (bounds: Viewport) => void;
   onPendingChange?: (pending: boolean) => void;
   debounceMs?: number;
 }
@@ -36,6 +37,7 @@ interface ViewportObserverProps {
 /**
  * Mafs 내부에서 usePaneContext로 현재 화면에 표시된 좌표 범위를 가져와
  * 해당 구간만 계산. viewBox와 무관하게 실제 보이는 영역에 맞춤.
+ * 해상도를 정할 화면 배율(단위당 픽셀)도 함께 알린다.
  */
 export function ViewportObserver({
   width,
@@ -47,6 +49,9 @@ export function ViewportObserver({
   const { xPaneRange, yPaneRange } = usePaneContext();
   const [xMin, xMax] = xPaneRange;
   const [yMin, yMax] = yPaneRange;
+  const { viewTransform } = useTransformContext();
+  // 2의 거듭제곱 단위로만 바뀌게 해서 줌하는 동안 매번 다시 계산하지 않음
+  const pxPerUnit = quantizeScale(Math.abs(viewTransform[0]));
   const lastBoundsRef = useRef<string | null>(null);
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -59,8 +64,8 @@ export function ViewportObserver({
       onPendingChange?.(false);
       if (xMax <= xMin || yMax <= yMin) return;
       const raw: ViewportBounds = { xMin, xMax, yMin, yMax };
-      const bounds = clampBounds(raw);
-      const key = `${bounds.xMin},${bounds.xMax},${bounds.yMin},${bounds.yMax}`;
+      const bounds: Viewport = { ...clampBounds(raw), pxPerUnit };
+      const key = `${bounds.xMin},${bounds.xMax},${bounds.yMin},${bounds.yMax},${pxPerUnit}`;
       if (lastBoundsRef.current === key) return;
       lastBoundsRef.current = key;
       onBoundsChange(bounds);
@@ -74,7 +79,7 @@ export function ViewportObserver({
         timeoutRef.current = null;
       }
     };
-  }, [width, height, xMin, xMax, yMin, yMax, onBoundsChange, onPendingChange, debounceMs]);
+  }, [width, height, xMin, xMax, yMin, yMax, pxPerUnit, onBoundsChange, onPendingChange, debounceMs]);
 
   return null;
 }
