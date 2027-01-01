@@ -114,6 +114,21 @@ describe('latexToMeval', () => {
     ['sign(x)', 'signum(x)'],
     ['signum(x)', 'signum(x)'],
     ['cbrt(x)', 'cbrt(x)'],
+    // 글자로 친 함수 이름 뒤의 거듭제곱·역함수·로그 밑 (\sin^2, \log_2 와 같은 규칙)
+    ['sin^2\\left(x\\right)', 'sin(x)^(2)'],
+    ['sin^{-1}\\left(x\\right)', 'asin(x)'],
+    ['log_2\\left(x\\right)', '(ln(x)/ln(2))'],
+    ['log_{10}x', 'log(x)'],
+    ['arcsin^2(x)', 'asin(x)^(2)'],
+    ['xsin^2x', 'x*sin(x)^(2)'],
+    ['sin^2x+cos^2x', 'sin(x)^(2)+cos(x)^(2)'],
+    // 붙여 친 다음 함수는 인자에 포함하지 않음
+    ['sin^2xcos^2x', 'sin(x)^(2)*cos(x)^(2)'],
+    ['\\sin xcosx', 'sin(x)*cos(x)'],
+    // 인자 자체가 글자로 친 함수
+    ['\\sin cos\\left(x\\right)', 'sin(cos(x))'],
+    ['\\sin log_2x', 'sin((ln(x)/ln(2)))'],
+    ['sin^2cos(x)', 'sin(cos(x))^(2)'],
     ['sqrt(x)+e^{x}', 'sqrt(x)+e^(x)'],
     ['2pix', '2*pi*x'],
     // % 는 퍼센트(÷100), 바로 앞 피연산자에만 붙음 (GeoGebra 와 같음)

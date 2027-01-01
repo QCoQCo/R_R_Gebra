@@ -210,6 +210,11 @@ class LatexReader {
     return m ? m[0] : (this.src[this.pos + 1] ?? '');
   }
 
+  /** 현재 위치부터 이어지는 글자열 (소비하지 않음) */
+  peekLetters(): string {
+    return /^[a-zA-Z]*/.exec(this.src.slice(this.pos))![0];
+  }
+
   /** `\name` 또는 `\,` 같은 한 글자 명령을 읽고 이름 반환. pos는 `\` 위치여야 함 */
   readCommand(): string {
     const name = this.peekCommand() ?? '';
@@ -332,12 +337,27 @@ function convertLatex(src: string): string {
     } else if (c === ']') {
       out += ')';
       r.pos++;
+    } else if (/[a-zA-Z]/.test(c)) {
+      out += convertLetters(r);
     } else {
       out += c;
       r.pos++;
     }
   }
   return out;
+}
+
+/**
+ * 글자열 변환. 키보드로 친 함수는 \sin 이 아니라 sin 으로 오므로, 함수 이름 바로 뒤에 ^ 나 _ 가 오면
+ * (sin^2 x, sin^{-1} x, log_2 x) 명령과 똑같이 변환한다. 그 밖에는 그대로 두고 토큰 단계에서 처리.
+ */
+function convertLetters(r: LatexReader): string {
+  const run = r.peekLetters();
+  r.pos += run.length;
+  const names = splitNames(run);
+  const last = names[names.length - 1];
+  if (!MEVAL_FUNCTIONS.has(last.text) || !/^\s*[\^_]/.test(r.src.slice(r.pos))) return run;
+  return run.slice(0, last.start) + convertFunction(r, last.text);
 }
 
 function convertCommand(r: LatexReader, name: string): string {
@@ -406,7 +426,8 @@ function convertFunction(r: LatexReader, fn: string): string {
  * 함수 인자를 읽어 meval 로 변환.
  * - (…) / {…} → 괄호 안 전체
  * - \frac, \sqrt, \abs 등 명령 → 그 명령 하나
- * - 괄호 없음 → 연속된 숫자/문자/상수와 거듭제곱 (\sin 2x → sin(2x), \sin x^2 → sin(x^2))
+ * - 괄호 없음 → 연속된 숫자/문자/상수와 거듭제곱 (\sin 2x → sin(2x), \sin x^2 → sin(x^2)).
+ *   글자로 친 다음 함수 앞에서 멈춤 (\sin xcosx → sin(x)cos(x))
  */
 function readFunctionArgument(r: LatexReader): string {
   r.skipSpaces();
@@ -421,11 +442,24 @@ function readFunctionArgument(r: LatexReader): string {
   const cmd = r.peekCommand();
   if (cmd !== null && !LATEX_CONSTANTS.has(cmd)) return convertCommand(r, r.readCommand());
 
+  // 글자로 친 함수로 시작하면 (\sin cos(x)) 명령과 마찬가지로 그 함수 하나가 인자
+  const run = r.peekLetters();
+  const [first, second] = splitNames(run);
+  if (first !== undefined && MEVAL_FUNCTIONS.has(first.text)) {
+    r.pos += second?.start ?? run.length;
+    return convertFunction(r, first.text);
+  }
+
   const start = r.pos;
   while (!r.done) {
     const ch = r.peek();
     const next = r.peekCommand();
-    if (/[a-zA-Z0-9.]/.test(ch)) {
+    if (/[a-zA-Z]/.test(ch)) {
+      const letters = r.peekLetters();
+      const nextFn = splitNames(letters).find((n) => MEVAL_FUNCTIONS.has(n.text));
+      r.pos += nextFn?.start ?? letters.length;
+      if (nextFn) break;
+    } else if (/[0-9.]/.test(ch)) {
       r.pos++;
     } else if (ch === '^') {
       r.pos++;
@@ -467,16 +501,23 @@ interface Token {
   text: string;
 }
 
-/** 연속된 문자열을 알려진 함수/상수 이름과 한 글자 변수로 분리 (xsin → x, sin / xy → x, y) */
-function splitIdentifier(run: string): Token[] {
-  const tokens: Token[] = [];
+/** 연속된 문자열을 알려진 함수/상수 이름과 한 글자 변수로 분리 (xsin → x, sin / xy → x, y). start 는 위치 */
+function splitNames(run: string): Array<{ text: string; start: number }> {
+  const names = [];
   let i = 0;
   while (i < run.length) {
     const [typed, text] = TYPED_NAMES.find(([name]) => run.startsWith(name, i)) ?? [run[i], run[i]];
-    tokens.push({ kind: MEVAL_FUNCTIONS.has(text) ? 'function' : 'name', text });
+    names.push({ text, start: i });
     i += typed.length;
   }
-  return tokens;
+  return names;
+}
+
+function splitIdentifier(run: string): Token[] {
+  return splitNames(run).map(({ text }) => ({
+    kind: MEVAL_FUNCTIONS.has(text) ? 'function' : 'name',
+    text,
+  }));
 }
 
 function tokenizeMeval(expr: string): Token[] {
